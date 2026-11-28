@@ -1,0 +1,25 @@
+[package]
+name = "picdu"
+version = "0.1.0"
+edition = "2024"
+description = "高速媒体文件扫描与整理工具:ncdu 般轻快,索引只是缓存"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+crossbeam-channel = "0.5"
+ctrlc = "3"
+directories = "6"
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 3

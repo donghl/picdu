@@ -1,0 +1,210 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use anyhow::{bail, Result};
+use clap::{Parser, Subcommand};
+
+use crate::{db, model, query, scan};
+
+#[derive(Parser)]
+#[command(name = "picdu", version, about = "高速媒体文件扫描与整理工具(ncdu 风格)。文件永远留在原地,索引只是缓存。")]
+pub struct Cli {
+    /// 数据库文件路径(默认: 平台状态目录/picdu.db,可用 $PICDU_DB 覆盖)
+    #[arg(long, global = true)]
+    db: Option<PathBuf>,
+
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// 扫描目录建立索引(只读目录元数据,不读文件内容,不算哈希,不生成缩略图)
+    Scan {
+        /// 要扫描的目录,可多个
+        #[arg(required = true)]
+        roots: Vec<PathBuf>,
+        /// 扫描线程数(默认按 CPU 自适应,2..16)
+        #[arg(short = 'j', long)]
+        jobs: Option<usize>,
+        /// 跟随符号链接(默认不跟随;目录循环自动识别)
+        #[arg(long)]
+        follow_symlinks: bool,
+        /// 包含隐藏文件/目录(以 . 开头)
+        #[arg(long)]
+        include_hidden: bool,
+        /// 按名称排除某个目录层级,可多次指定
+        #[arg(long)]
+        exclude: Vec<String>,
+        /// 增量扫描:始终遍历目录结构,但 mtime 未变的目录不再 lstat 文件
+        #[arg(long)]
+        incremental: bool,
+        /// 配合 --incremental:仍重新 lstat 所有文件,捕获就地修改
+        #[arg(long)]
+        deep: bool,
+        /// 不建文件名全文索引(FTS5)
+        #[arg(long)]
+        no_fts: bool,
+        /// 允许扫描系统保护路径
+        #[arg(long)]
+        force: bool,
+    },
+    /// 索引总体统计
+    Stats,
+    /// 列出目录内文件:排序/筛选/搜索,全部走 SQL 分页
+    Ls {
+        /// 目录(默认第一个扫描根)
+        dir: Option<PathBuf>,
+        /// 递归列出整棵子树
+        #[arg(long)]
+        under: bool,
+        /// 按类型过滤,逗号分隔: image,video,audio,archive,doc,other
+        #[arg(long)]
+        kind: Vec<String>,
+        /// 按扩展名过滤,逗号分隔: jpg,heic
+        #[arg(long)]
+        ext: Vec<String>,
+        /// 最小体积,如 10M
+        #[arg(long)]
+        min_size: Option<String>,
+        /// 最大体积,如 1G
+        #[arg(long)]
+        max_size: Option<String>,
+        /// 修改时间晚于(含),如 2024-01-31
+        #[arg(long)]
+        after: Option<String>,
+        /// 修改时间早于(含),如 2024-01-31
+        #[arg(long)]
+        before: Option<String>,
+        /// 文件名包含匹配(大小写不敏感)
+        #[arg(long)]
+        grep: Option<String>,
+        /// 排序列: size/mtime/name/kind
+        #[arg(long, default_value = "size")]
+        sort: String,
+        /// 降序
+        #[arg(long)]
+        desc: bool,
+        /// 显示条数
+        #[arg(short = 'n', long, default_value_t = 50)]
+        limit: i64,
+        /// 偏移(翻页)
+        #[arg(long, default_value_t = 0)]
+        offset: i64,
+    },
+    /// 全库最大文件 Top N
+    Top {
+        #[arg(short = 'n', long, default_value_t = 20)]
+        n: i64,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        ext: Option<String>,
+    },
+    /// 显示数据库路径
+    Db,
+}
+
+pub fn run() -> Result<()> {
+    let cli = Cli::parse();
+    let db_path = query::db_path(cli.db.as_deref())?;
+    let mut conn = db::open(&db_path)?;
+    let fts_ok = db::init_schema(&conn)?;
+
+    match cli.cmd {
+        Cmd::Scan { roots, jobs, follow_symlinks, include_hidden, exclude, incremental, deep, no_fts, force } => {
+            check_protected(&roots, force)?;
+            let cancel = Arc::new(AtomicBool::new(false));
+            {
+                let c = Arc::clone(&cancel);
+                ctrlc::set_handler(move || {
+                    if !c.swap(true, Ordering::Relaxed) {
+                        eprintln!("收到中断,正在优雅停止(未完成的部分请重新全量扫描)…");
+                    }
+                })
+                .ok();
+            }
+            if !no_fts && !fts_ok {
+                eprintln!("提示: 此 SQLite 构建不支持 FTS5,文件名全文搜索已禁用");
+            }
+            println!("数据库: {}", db_path.display());
+            let opts = scan::Opts {
+                jobs: jobs.unwrap_or(0),
+                follow_symlinks,
+                include_hidden,
+                excludes: exclude,
+                fts: !no_fts && fts_ok,
+                incremental,
+                deep,
+                cancel,
+            };
+            let report = scan::scan(&mut conn, &roots, &opts)?;
+            let rate = report.files as f64 / report.secs.max(0.001);
+            println!(
+                "{}: {} 文件 / {} 目录 / {} ,用时 {:.1} s({:.0} 文件/秒)",
+                if report.cancelled {
+                    "已取消(建议重新全量扫描)"
+                } else {
+                    "完成"
+                },
+                report.files,
+                report.dirs,
+                model::fmt_bytes(report.bytes),
+                report.secs,
+                rate
+            );
+            if report.specials > 0 {
+                println!("  跳过特殊文件(设备/socket/fifo) {} 个", report.specials);
+            }
+            if report.errors > 0 {
+                println!("  错误 {} 个,示例:", report.errors);
+                for s in &report.error_samples {
+                    println!("    {s}");
+                }
+            }
+        }
+        Cmd::Stats => query::stats(&conn)?,
+        Cmd::Ls { dir, under, kind, ext, min_size, max_size, after, before, grep, sort, desc, limit, offset } => {
+            query::ls(
+                &conn,
+                &query::LsArgs {
+                    dir,
+                    under,
+                    kind,
+                    ext,
+                    min_size: min_size.map(|s| model::parse_size(&s)).transpose()?,
+                    max_size: max_size.map(|s| model::parse_size(&s)).transpose()?,
+                    after: after.map(|s| model::parse_time(&s)).transpose()?,
+                    before: before.map(|s| model::parse_time(&s)).transpose()?,
+                    grep,
+                    sort,
+                    desc,
+                    limit,
+                    offset,
+                },
+            )?
+        }
+        Cmd::Top { n, kind, ext } => query::top(&conn, &query::TopArgs { n, kind, ext })?,
+        Cmd::Db => println!("{}", db_path.display()),
+    }
+    Ok(())
+}
+
+const PROTECTED: [&str; 12] = [
+    "/", "/System", "/usr", "/bin", "/sbin", "/etc", "/var", "/dev", "/proc", "/sys", "/private", "/Volumes",
+];
+
+pub fn check_protected(roots: &[PathBuf], force: bool) -> Result<()> {
+    if force {
+        return Ok(());
+    }
+    for r in roots {
+        let canon = std::fs::canonicalize(r).unwrap_or_else(|_| r.clone());
+        let s = canon.to_string_lossy().into_owned();
+        if PROTECTED.contains(&s.as_str()) {
+            bail!("拒绝扫描系统路径 {s}(确认请加 --force)");
+        }
+    }
+    Ok(())
+}

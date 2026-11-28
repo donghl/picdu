@@ -1,0 +1,144 @@
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use rusqlite::{Connection, OptionalExtension};
+
+pub const SCHEMA_VERSION: i64 = 2;
+
+pub fn open(path: &Path) -> Result<Connection> {
+    if let Some(p) = path.parent() {
+        std::fs::create_dir_all(p).with_context(|| format!("创建目录失败: {}", p.display()))?;
+    }
+    let conn = Connection::open(path)
+        .with_context(|| format!("打开数据库失败: {}", path.display()))?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA synchronous=NORMAL;
+         PRAGMA foreign_keys=OFF;",
+    )?;
+    Ok(conn)
+}
+
+/// 建表 + 插入目录锚点行 id=0(扫描根目录都挂在它下面)。
+/// 返回 false 表示该 SQLite 构建不支持 FTS5(文件名全文搜索不可用)。
+pub fn init_schema(conn: &Connection) -> Result<bool> {
+    // 索引可以随时安全重建:schema 版本不符直接推倒旧表重建(开发期策略)。
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;")?;
+    let want = SCHEMA_VERSION.to_string();
+    let ver: Option<String> = conn
+        .query_row("SELECT v FROM meta WHERE k='schema_version'", [], |r| r.get(0))
+        .optional()?;
+    if ver.as_deref() != Some(want.as_str()) {
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS filesearch;
+             DROP TRIGGER IF EXISTS files_ai;
+             DROP TRIGGER IF EXISTS files_ad;
+             DROP TRIGGER IF EXISTS files_au;
+             DROP TABLE IF EXISTS files;
+             DROP TABLE IF EXISTS dirs;
+             DROP TABLE IF EXISTS roots;",
+        )?;
+    }
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS roots(
+          id        INTEGER PRIMARY KEY,
+          path      TEXT NOT NULL UNIQUE,
+          gen       INTEGER NOT NULL DEFAULT 1,
+          last_scan INTEGER NOT NULL DEFAULT 0
+        ) STRICT;
+
+        -- 目录树。id=0 为锚点行,扫描根是 parent_id=0 的普通行。
+        -- 非根行 path 存绝对路径(字节),供展示与路径定位。
+        CREATE TABLE IF NOT EXISTS dirs(
+          id        INTEGER PRIMARY KEY,
+          root_id   INTEGER NOT NULL,
+          parent_id INTEGER,
+          name      BLOB NOT NULL,
+          path      BLOB NOT NULL,
+          mtime     INTEGER NOT NULL DEFAULT 0,  -- 纳秒,增量跳过判断用
+          gen       INTEGER NOT NULL DEFAULT 0,
+          walked    INTEGER NOT NULL DEFAULT 0,  -- 本轮是否重新处理过其直属文件
+          agg_files INTEGER NOT NULL DEFAULT 0,
+          agg_bytes INTEGER NOT NULL DEFAULT 0,
+          UNIQUE(parent_id, name)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS dirs_root   ON dirs(root_id);
+        CREATE INDEX IF NOT EXISTS dirs_parent ON dirs(parent_id);
+        CREATE INDEX IF NOT EXISTS dirs_path   ON dirs(path);
+
+        CREATE TABLE IF NOT EXISTS files(
+          id     INTEGER PRIMARY KEY,
+          root_id INTEGER NOT NULL,
+          dir_id  INTEGER NOT NULL,
+          name    BLOB NOT NULL,
+          size    INTEGER NOT NULL,
+          mtime   INTEGER NOT NULL,
+          dev     INTEGER NOT NULL,
+          ino     INTEGER NOT NULL,
+          nlink   INTEGER NOT NULL,
+          kind    TEXT NOT NULL,
+          symt    BLOB,
+          gen     INTEGER NOT NULL DEFAULT 0,
+          UNIQUE(dir_id, name)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS files_dir   ON files(dir_id);
+        CREATE INDEX IF NOT EXISTS files_root  ON files(root_id);
+        CREATE INDEX IF NOT EXISTS files_size  ON files(size);
+        CREATE INDEX IF NOT EXISTS files_mtime ON files(mtime);
+        CREATE INDEX IF NOT EXISTS files_kind  ON files(kind);
+
+        -- 第四阶段(moves/undo)使用;本阶段仅建表。
+        CREATE TABLE IF NOT EXISTS oplog(
+          id    INTEGER PRIMARY KEY,
+          ts    INTEGER NOT NULL,
+          op    TEXT NOT NULL,
+          src   TEXT NOT NULL,
+          dst   TEXT,
+          state TEXT NOT NULL
+        ) STRICT;
+        "#,
+    )?;
+    // 目录锚点行
+    conn.execute(
+        "INSERT INTO dirs(id, root_id, parent_id, name, path, mtime, gen, agg_files, agg_bytes)
+         VALUES (0, 0, NULL, x'', x'', 0, 0, 0, 0) ON CONFLICT(id) DO NOTHING",
+        [],
+    )?;
+    // 外部内容 FTS5 + 触发器:files 行的一切增删(含 INSERT OR REPLACE、剪枝)
+    // 自动同步全文索引,不产生孤儿行。构建失败 = 此 SQLite 无 FTS5。
+    let fts_ok = match conn.execute_batch(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS filesearch
+           USING fts5(name, content='files', content_rowid='id', tokenize='unicode61');
+         CREATE TRIGGER IF NOT EXISTS files_ai AFTER INSERT ON files BEGIN
+           INSERT INTO filesearch(rowid, name) VALUES (new.id, new.name);
+         END;
+         CREATE TRIGGER IF NOT EXISTS files_ad AFTER DELETE ON files BEGIN
+           INSERT INTO filesearch(filesearch, rowid, name) VALUES('delete', old.id, old.name);
+         END;
+         CREATE TRIGGER IF NOT EXISTS files_au AFTER UPDATE OF name ON files BEGIN
+           INSERT INTO filesearch(filesearch, rowid, name) VALUES('delete', old.id, old.name);
+           INSERT INTO filesearch(rowid, name) VALUES (new.id, new.name);
+         END;",
+    ) {
+        Ok(()) => true,
+        Err(_) => false,
+    };
+    conn.execute(
+        "INSERT INTO meta(k, v) VALUES('schema_version', ?1)
+         ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        [SCHEMA_VERSION.to_string()],
+    )?;
+    Ok(fts_ok)
+}
+
+pub fn fts_enabled(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='filesearch'",
+        [],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
