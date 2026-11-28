@@ -41,6 +41,8 @@ pub struct Opts {
     pub incremental: bool,
     pub deep: bool,
     pub cancel: Arc<AtomicBool>,
+    /// true 时不向 stderr 写进度行(TUI 内调用,避免穿插 alt-screen 刷屏)。
+    pub silent: bool,
 }
 
 #[derive(Default)]
@@ -273,7 +275,7 @@ fn scan_inner(
 
     // 进度行(仅终端)
     let stop = Arc::new(AtomicBool::new(false));
-    if std::io::stderr().is_terminal() {
+    if !opts.silent && std::io::stderr().is_terminal() {
         let counters = Arc::clone(&shared.counters);
         let stop2 = Arc::clone(&stop);
         std::thread::spawn(move || {

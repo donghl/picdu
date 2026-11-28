@@ -24,6 +24,7 @@ fn opts(inc: bool) -> scan::Opts {
         incremental: inc,
         deep: false,
         cancel: Arc::new(AtomicBool::new(false)),
+        silent: true,
     }
 }
 

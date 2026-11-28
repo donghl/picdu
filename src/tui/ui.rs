@@ -23,20 +23,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 }
 
 fn draw_top(f: &mut Frame, app: &App, a: Rect) {
-    let mut line = if let Some(st) = &app.scan_st {
-        let (files, dirs, bytes, errors) = st.counters.snapshot();
-        format!(
-            "picdu [{}] {:.0}s {} 文件 {} 目录 {} {} 错误",
-            if st.incremental { "增量" } else { "全量" },
-            st.started.elapsed().as_secs_f32(),
-            files,
-            dirs,
-            model::fmt_bytes(bytes),
-            errors
-        )
-    } else {
-        format!("picdu · {} 个扫描根", app.root_paths.len())
-    };
+    let mut line = format!("picdu · {} 个扫描根", app.root_paths.len());
     let sortc = match app.sort {
         Sort::Size => "size",
         Sort::Mtime => "mtime",
@@ -53,12 +40,7 @@ fn draw_top(f: &mut Frame, app: &App, a: Rect) {
     if app.mode_search {
         line.push_str(&format!(" · 搜索\"{}\"", app.search_query));
     }
-    let style = if app.scan_st.is_some() {
-        Style::default().fg(Color::Yellow)
-    } else {
-        Style::default().fg(Color::Cyan)
-    };
-    f.render_widget(Paragraph::new(Line::styled(clip(&line, a.width as usize), style)), a);
+    f.render_widget(Paragraph::new(Line::styled(clip(&line, a.width as usize), Style::default().fg(Color::Cyan))), a);
 }
 
 fn draw_tree(f: &mut Frame, app: &mut App, a: Rect) {
@@ -140,13 +122,28 @@ fn draw_list(f: &mut Frame, app: &mut App, a: Rect) {
 }
 
 fn draw_status(f: &mut Frame, app: &mut App, a: Rect) {
+    // 底部状态行:输入框 > 扫描进度(黄色,含错误数)> 灰色提示。
     if let Some(buf) = &app.input {
         f.render_widget(Paragraph::new(format!("/{buf}")), a);
         let x = a.x + 1 + buf.chars().count() as u16;
         f.set_cursor_position((x.min(a.x + a.width.saturating_sub(1)), a.y));
-    } else {
-        f.render_widget(Paragraph::new(Line::styled(clip(&app.status, a.width as usize), Style::default().fg(Color::DarkGray))), a);
+        return;
     }
+    if let Some(st) = &app.scan_st {
+        let (files, dirs, bytes, errors) = st.counters.snapshot();
+        let line = format!(
+            "{}扫描 {:.0}s · {} 文件 {} 目录 {} · {} 错误",
+            if st.incremental { "增量" } else { "全量" },
+            st.started.elapsed().as_secs_f32(),
+            files,
+            dirs,
+            model::fmt_bytes(bytes),
+            errors
+        );
+        f.render_widget(Paragraph::new(Line::styled(clip(&line, a.width as usize), Style::default().fg(Color::Yellow))), a);
+        return;
+    }
+    f.render_widget(Paragraph::new(Line::styled(clip(&app.status, a.width as usize), Style::default().fg(Color::DarkGray))), a);
 }
 
 fn sel_style() -> Style {

@@ -24,13 +24,15 @@ pub fn run(db_path: &Path, fts_ok: bool, auto_scan: Option<bool>) -> Result<()> 
     let mut conn = db::open(db_path)?;
     db::init_schema(&conn)?;
     let mut app = App::new(&conn, db_path, fts_ok);
-    // 裸 picdu 启动:首帧即带后台扫描(Some(true)=全量,false=增量)。
+    // 裸 picdu 启动:首帧即带后台扫描(Some(incremental):true=增量,false=全量)。
     if let Some(incremental) = auto_scan {
         app.start_scan(incremental);
     }
     let mut term = ratatui::init();
     let res = app.event_loop(&mut conn, &mut term);
     ratatui::restore();
+    // 先恢复终端,再等后台扫描收尾(cancel 后 writer 提交已扫批次),否则未提交数据全丢。
+    app.finish_scan_on_exit();
     res
 }
 
@@ -482,6 +484,7 @@ impl App {
                 incremental,
                 deep: false,
                 cancel: cancel2,
+                silent: true,
             };
             match scan::scan_with(&mut mc, &roots, &opts, counters2) {
                 Ok(r) => send(Ok(r)),
@@ -492,6 +495,17 @@ impl App {
         self.cancel = Some(cancel);
         self.done_rx = Some(rx);
         self.status = if incremental { "增量扫描中…" } else { "全量扫描中…" }.to_string();
+    }
+
+    /// 退出 TUI 时:通知扫描线程停止并等待其把已扫批次提交入库(最多 5 秒)。
+    fn finish_scan_on_exit(&mut self) {
+        if let Some(rx) = self.done_rx.take() {
+            if let Some(c) = &self.cancel {
+                c.store(true, Ordering::Relaxed);
+            }
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
+        }
+        self.cancel = None;
     }
 
     fn poll_scan(&mut self, conn: &Connection) {

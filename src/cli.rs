@@ -130,7 +130,7 @@ pub fn run() -> Result<()> {
                 |r| r.get(0),
             )?;
             conn.execute("INSERT OR IGNORE INTO roots(path) VALUES (?1)", [&path_str])?;
-            crate::tui::run(&db_path, fts_ok, Some(!scanned))?;
+            crate::tui::run(&db_path, fts_ok, Some(scanned))?;
         }
         Some(Cmd::Tui) => crate::tui::run(&db_path, fts_ok, None)?,
         Some(Cmd::Scan { roots, jobs, follow_symlinks, include_hidden, exclude, incremental, deep, no_fts, force }) => {
@@ -158,6 +158,7 @@ pub fn run() -> Result<()> {
                 incremental,
                 deep,
                 cancel,
+                silent: false,
             };
             let report = scan::scan(&mut conn, &roots, &opts)?;
             let rate = report.files as f64 / report.secs.max(0.001);
