@@ -102,6 +102,8 @@ enum Cmd {
         #[arg(long)]
         ext: Option<String>,
     },
+    /// ncdu 风格终端浏览(TUI):边扫边看,SQL 分页,只读不改文件
+    Tui,
     /// 显示数据库路径
     Db,
 }
@@ -113,6 +115,7 @@ pub fn run() -> Result<()> {
     let fts_ok = db::init_schema(&conn)?;
 
     match cli.cmd {
+        Cmd::Tui => crate::tui::run(&db_path, fts_ok)?,
         Cmd::Scan { roots, jobs, follow_symlinks, include_hidden, exclude, incremental, deep, no_fts, force } => {
             check_protected(&roots, force)?;
             let cancel = Arc::new(AtomicBool::new(false));

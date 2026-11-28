@@ -51,6 +51,16 @@ pub struct Counters {
 }
 
 impl Counters {
+    /// 供 TUI 边扫边看轮询:(files, dirs, bytes, errors)。
+    pub fn snapshot(&self) -> (u64, u64, u64, u64) {
+        (
+            self.files.load(Ordering::Relaxed),
+            self.dirs.load(Ordering::Relaxed),
+            self.bytes.load(Ordering::Relaxed),
+            self.errors.load(Ordering::Relaxed),
+        )
+    }
+
     fn err(&self, msg: &str) {
         self.errors.fetch_add(1, Ordering::Relaxed);
         let mut s = self.samples.lock().unwrap();
@@ -119,6 +129,25 @@ struct Inner {
 
 /// 扫描若干根目录并写入索引。`conn` 在扫描期间由主线程独占写入。
 pub fn scan(conn: &mut Connection, roots: &[PathBuf], opts: &Opts) -> Result<Report> {
+    scan_inner(conn, roots, opts, Arc::new(Counters::default()))
+}
+
+/// 同 [`scan`],但进度由调用方持有的 [`Counters`] 累积(TUI 边扫边看轮询)。
+pub fn scan_with(
+    conn: &mut Connection,
+    roots: &[PathBuf],
+    opts: &Opts,
+    counters: Arc<Counters>,
+) -> Result<Report> {
+    scan_inner(conn, roots, opts, counters)
+}
+
+fn scan_inner(
+    conn: &mut Connection,
+    roots: &[PathBuf],
+    opts: &Opts,
+    counters: Arc<Counters>,
+) -> Result<Report> {
     let started = Instant::now();
 
     let jobs = if opts.jobs == 0 {
@@ -141,7 +170,7 @@ pub fn scan(conn: &mut Connection, roots: &[PathBuf], opts: &Opts) -> Result<Rep
         visited: Mutex::new(HashSet::new()),
         inflight: AtomicUsize::new(0),
         id_alloc: AtomicI64::new(next_id),
-        counters: Arc::new(Counters::default()),
+        counters,
     });
 
     let (dir_tx, dir_rx) = unbounded::<DirJob>();
