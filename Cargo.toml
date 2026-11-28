@@ -10,8 +10,10 @@ anyhow = "1"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 crossbeam-channel = "0.5"
+crossterm = "0.29.0"
 ctrlc = "3"
 directories = "6"
+ratatui = "0.30.2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 [dev-dependencies]
