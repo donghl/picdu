@@ -29,6 +29,9 @@ const SQL_DIR_UPSERT: &str = "INSERT INTO dirs(id, root_id, parent_id, name, pat
 const SQL_FILE_INS: &str = "INSERT OR REPLACE INTO files(id, root_id, dir_id, name, size, mtime, dev, ino, nlink, kind, symt, gen)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
 
+/// 默认按名称排除的目录层级(群晖相册衍生库)。
+pub const DEFAULT_EXCLUDES: [&str; 1] = ["@eaDir"];
+
 pub struct Opts {
     pub jobs: usize,
     pub follow_symlinks: bool,
@@ -300,7 +303,12 @@ fn scan_inner(
     let inner = Inner {
         follow: opts.follow_symlinks,
         include_hidden: opts.include_hidden,
-        excludes: opts.excludes.iter().map(|s| s.as_bytes().to_vec()).collect(),
+        excludes: {
+            let mut ex: Vec<Vec<u8>> =
+                crate::scan::DEFAULT_EXCLUDES.iter().map(|s| s.as_bytes().to_vec()).collect();
+            ex.extend(opts.excludes.iter().map(|s| s.as_bytes().to_vec()));
+            ex
+        },
         incremental: opts.incremental,
         deep: opts.deep,
     };

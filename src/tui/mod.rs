@@ -20,10 +20,14 @@ use crate::{db, scan};
 const STEP: usize = 400;
 const KINDS: [&str; 6] = ["image", "video", "audio", "archive", "doc", "other"];
 
-pub fn run(db_path: &Path, fts_ok: bool) -> Result<()> {
+pub fn run(db_path: &Path, fts_ok: bool, auto_scan: Option<bool>) -> Result<()> {
     let mut conn = db::open(db_path)?;
     db::init_schema(&conn)?;
     let mut app = App::new(&conn, db_path, fts_ok);
+    // 裸 picdu 启动:首帧即带后台扫描(Some(true)=全量,false=增量)。
+    if let Some(incremental) = auto_scan {
+        app.start_scan(incremental);
+    }
     let mut term = ratatui::init();
     let res = app.event_loop(&mut conn, &mut term);
     ratatui::restore();

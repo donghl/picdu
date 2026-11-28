@@ -14,8 +14,12 @@ pub struct Cli {
     #[arg(long, global = true)]
     db: Option<PathBuf>,
 
+    /// 浏览目录:登记并扫描(已登记则增量),然后打开 TUI。不带子命令时生效,默认当前目录
+    #[arg(default_value = ".")]
+    path: PathBuf,
+
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
@@ -34,7 +38,7 @@ enum Cmd {
         /// 包含隐藏文件/目录(以 . 开头)
         #[arg(long)]
         include_hidden: bool,
-        /// 按名称排除某个目录层级,可多次指定
+        /// 按名称排除某个目录层级,可多次指定(@eaDir 默认已排除)
         #[arg(long)]
         exclude: Vec<String>,
         /// 增量扫描:始终遍历目录结构,但 mtime 未变的目录不再 lstat 文件
@@ -115,8 +119,21 @@ pub fn run() -> Result<()> {
     let fts_ok = db::init_schema(&conn)?;
 
     match cli.cmd {
-        Cmd::Tui => crate::tui::run(&db_path, fts_ok)?,
-        Cmd::Scan { roots, jobs, follow_symlinks, include_hidden, exclude, incremental, deep, no_fts, force } => {
+        // 裸 picdu [目录]:登记根目录 → TUI,后台自动扫描(首次全量,之后增量)。
+        None => {
+            let root = cli.path.canonicalize()?;
+            check_protected(std::slice::from_ref(&root), false)?;
+            let path_str = root.to_string_lossy().to_string();
+            let scanned: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM files WHERE root_id IN (SELECT id FROM roots WHERE path = ?1))",
+                [&path_str],
+                |r| r.get(0),
+            )?;
+            conn.execute("INSERT OR IGNORE INTO roots(path) VALUES (?1)", [&path_str])?;
+            crate::tui::run(&db_path, fts_ok, Some(!scanned))?;
+        }
+        Some(Cmd::Tui) => crate::tui::run(&db_path, fts_ok, None)?,
+        Some(Cmd::Scan { roots, jobs, follow_symlinks, include_hidden, exclude, incremental, deep, no_fts, force }) => {
             check_protected(&roots, force)?;
             let cancel = Arc::new(AtomicBool::new(false));
             {
@@ -167,8 +184,8 @@ pub fn run() -> Result<()> {
                 }
             }
         }
-        Cmd::Stats => query::stats(&conn)?,
-        Cmd::Ls { dir, under, kind, ext, min_size, max_size, after, before, grep, sort, desc, limit, offset } => {
+        Some(Cmd::Stats) => query::stats(&conn)?,
+        Some(Cmd::Ls { dir, under, kind, ext, min_size, max_size, after, before, grep, sort, desc, limit, offset }) => {
             query::ls(
                 &conn,
                 &query::LsArgs {
@@ -188,8 +205,8 @@ pub fn run() -> Result<()> {
                 },
             )?
         }
-        Cmd::Top { n, kind, ext } => query::top(&conn, &query::TopArgs { n, kind, ext })?,
-        Cmd::Db => println!("{}", db_path.display()),
+        Some(Cmd::Top { n, kind, ext }) => query::top(&conn, &query::TopArgs { n, kind, ext })?,
+        Some(Cmd::Db) => println!("{}", db_path.display()),
     }
     Ok(())
 }
