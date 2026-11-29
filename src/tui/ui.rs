@@ -19,7 +19,44 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_top(f, app, top_a);
     draw_tree(f, app, tree_a);
     draw_list(f, app, list_a);
-    draw_status(f, app, status_a);
+    // 底行:左侧状态/扫描进度,右侧常驻 "? 帮助" 提示。
+    let [status_l, status_r] = Layout::horizontal([Constraint::Min(0), Constraint::Length(7)]).areas(status_a);
+    draw_status(f, app, status_l);
+    f.render_widget(Paragraph::new(Line::styled("? 帮助", Style::default().fg(Color::DarkGray))), status_r);
+    if app.show_help {
+        draw_help(f, size);
+    }
+}
+
+fn draw_help(f: &mut Frame, size: Rect) {
+    // 10 行内容 + 上下边框,14 行终端(h=12)刚好放下。
+    let w = 54u16.min(size.width.saturating_sub(2));
+    let h = 12u16.min(size.height.saturating_sub(2));
+    if w < 34 || h < 8 {
+        return;
+    }
+    let area = Rect::new((size.width - w) / 2, (size.height - h) / 2, w, h);
+    let rows: [(&str, &str); 10] = [
+        ("j/k ↑↓ · d/u PgUpDn", "移动 / 半页滚动"),
+        ("g/G Home/End", "跳到顶 / 底"),
+        ("Tab", "树 ↔ 列表 换栏"),
+        ("l → · h ←", "展开进入 / 收起回上级"),
+        ("Enter", "进入选中目录"),
+        ("/", "搜索文件名"),
+        ("f", "切换类型筛选"),
+        ("s / S", "升降序 / 换排序列"),
+        ("r / a / c", "增量 / 全量扫描 / 取消"),
+        ("q / Esc", "退出(搜索时=返回)"),
+    ];
+    let mut lines = Vec::new();
+    for (k, d) in rows {
+        lines.push(Line::from(vec![
+            ratatui::text::Span::styled(format!("  {k:<23}"), Style::default().fg(Color::Yellow)),
+            ratatui::text::Span::raw(d),
+        ]));
+    }
+    let block = ratatui::widgets::Block::bordered().title(" 键位说明(任意键关闭) ");
+    f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn draw_top(f: &mut Frame, app: &App, a: Rect) {

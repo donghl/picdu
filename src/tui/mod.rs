@@ -108,6 +108,7 @@ pub struct App {
     search_query: String,
     input: Option<String>,
     status: String,
+    show_help: bool,
 
     pane: Pane,
     scan_st: Option<ScanState>,
@@ -139,6 +140,7 @@ impl App {
             search_query: String::new(),
             input: None,
             status: String::new(),
+            show_help: false,
             pane: Pane::Tree,
             scan_st: None,
             cancel: None,
@@ -150,7 +152,7 @@ impl App {
         if let Err(e) = app.rebuild_tree(conn, None) {
             app.status = format!("加载失败: {e}");
         }
-        app.status = "j/k 移动 · l 展开 · Tab 换栏 · f 筛选类型 · / 搜索 · r 增量扫描".to_string();
+        app.status = "j/k 移动 · l 展开 · Tab 换栏 · f 筛选 · / 搜索 · ? 全部键位".to_string();
         app
     }
 
@@ -564,6 +566,11 @@ impl App {
             self.quit = true;
             return;
         }
+        // 帮助弹窗打开时,任意键关闭。
+        if self.show_help {
+            self.show_help = false;
+            return;
+        }
         if let Some(buf) = self.input.as_mut() {
             match code {
                 KeyCode::Char(c) => buf.push(c),
@@ -672,6 +679,7 @@ impl App {
                     self.pane = Pane::List;
                 }
             }
+            KeyCode::Char('?') => self.show_help = true,
             KeyCode::Char('/') => {
                 self.input = Some(String::new());
             }
