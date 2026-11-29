@@ -202,6 +202,9 @@ pub fn run() -> Result<()> {
                     println!("    {s}");
                 }
             }
+            for n in &report.notes {
+                println!("  说明:{n}");
+            }
         }
         Some(Cmd::Stats) => query::stats(&conn)?,
         Some(Cmd::Root { what }) => match what {

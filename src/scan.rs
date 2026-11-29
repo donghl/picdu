@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -56,6 +56,7 @@ pub struct Counters {
     errors: AtomicU64,
     specials: AtomicU64,
     samples: Mutex<Vec<String>>,
+    notes: Mutex<Vec<String>>,
 }
 
 impl Counters {
@@ -76,6 +77,10 @@ impl Counters {
             s.push(msg.to_string());
         }
     }
+
+    fn note(&self, msg: &str) {
+        self.notes.lock().unwrap().push(msg.to_string());
+    }
 }
 
 pub struct Report {
@@ -85,6 +90,8 @@ pub struct Report {
     pub errors: u64,
     pub specials: u64,
     pub error_samples: Vec<String>,
+    /// 非错误的重要说明(如嵌套扫描根的合并/跳过)。
+    pub notes: Vec<String>,
     pub secs: f64,
     pub cancelled: bool,
 }
@@ -204,6 +211,27 @@ fn scan_inner(
             }
         };
         let rpath = canon.to_string_lossy().into_owned();
+        // 不变量:扫描根互不嵌套。否则同一文件被两个根各索引一份——
+        // 存储翻倍、树里重复出现、统计虚高。
+        let existing: Vec<(i64, String)> = {
+            let mut stmt = conn.prepare("SELECT id, path FROM roots")?;
+            let mut rows = stmt.query([])?;
+            let mut v = Vec::new();
+            while let Some(r) = rows.next()? {
+                v.push((r.get(0)?, r.get(1)?));
+            }
+            v
+        };
+        if let Some((_, p)) = existing.iter().find(|(_, p)| p != &rpath && canon.starts_with(p.as_str())) {
+            // 已在现有根子树内:用大根即可,不必单独收录。
+            shared.counters.note(&format!("{} 已被扫描根 {p} 覆盖,跳过", canon.display()));
+            continue;
+        }
+        // 新根吞掉既有子根:删子根索引(绝不动磁盘),新根自己会完整扫到。
+        for (sid, sp) in existing.iter().filter(|(_, sp)| sp != &rpath && Path::new(sp.as_str()).starts_with(&canon)) {
+            remove_root(conn, *sid)?;
+            shared.counters.note(&format!("子扫描根 {sp} 已并入 {rpath}(删索引,文件未动)"));
+        }
         let root_row: Option<(i64, i64)> = conn
             .query_row(
                 "SELECT id, gen FROM roots WHERE path = ?1",
@@ -287,8 +315,23 @@ fn scan_inner(
     }
 
     if runs.is_empty() {
-        let list = shared.counters.samples.lock().unwrap();
-        bail!("无可扫描根:{}", list.join("; "));
+        let notes = shared.counters.notes.lock().unwrap().clone();
+        if notes.is_empty() {
+            let list = shared.counters.samples.lock().unwrap();
+            bail!("无可扫描根:{}", list.join("; "));
+        }
+        // 全部目标路径都已被既有扫描根覆盖:索引本就包含它们,无事可做。
+        return Ok(Report {
+            files: 0,
+            dirs: 0,
+            bytes: 0,
+            errors: 0,
+            specials: 0,
+            error_samples: Vec::new(),
+            notes,
+            secs: started.elapsed().as_secs_f64(),
+            cancelled: false,
+        });
     }
 
     // 进度行(仅终端)
@@ -359,6 +402,7 @@ fn scan_inner(
         errors: c.errors.load(Ordering::Relaxed),
         specials: c.specials.load(Ordering::Relaxed),
         error_samples: c.samples.lock().unwrap().clone(),
+        notes: c.notes.lock().unwrap().clone(),
         secs: started.elapsed().as_secs_f64(),
         cancelled,
     })

@@ -296,3 +296,27 @@ fn remove_root_cleans_index_only() {
     let r = scan::scan(&mut conn, std::slice::from_ref(&root), &opts(false)).unwrap();
     assert_eq!(r.files, 8);
 }
+
+#[test]
+fn nested_roots_never_index_twice() {
+    let td = tempfile::tempdir().unwrap();
+    let db = td.path().join("t.db");
+    let home = td.path().join("home");
+    std::fs::create_dir_all(home.join("pics")).unwrap();
+    std::fs::write(home.join("top.jpg"), b"x").unwrap();
+    std::fs::write(home.join("pics/p.jpg"), b"y").unwrap();
+
+    // 先子根后大根:大根收录时删子根索引并入大根,文件不双计。
+    let mut conn = rescan(&db, &home.join("pics"), false);
+    assert_eq!(one_i64(&conn, "SELECT count(*) FROM roots"), 1);
+    let r = scan::scan(&mut conn, &[home.clone()], &opts(false)).unwrap();
+    assert!(r.notes.iter().any(|n| n.contains("并入")), "{:?}", r.notes);
+    assert_eq!(one_i64(&conn, "SELECT count(*) FROM roots"), 1);
+    assert_eq!(one_i64(&conn, "SELECT count(*) FROM files"), 2);
+
+    // 大根存在时再扫其子目录:跳过,不加根、不双计文件。
+    let r = scan::scan(&mut conn, &[home.join("pics")], &opts(false)).unwrap();
+    assert!(r.notes.iter().any(|n| n.contains("覆盖")), "{:?}", r.notes);
+    assert_eq!(one_i64(&conn, "SELECT count(*) FROM roots"), 1);
+    assert_eq!(one_i64(&conn, "SELECT count(*) FROM files"), 2);
+}

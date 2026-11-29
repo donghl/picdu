@@ -643,6 +643,9 @@ impl App {
                         if r.errors > 0 && let Some(s) = r.error_samples.first() {
                             self.status.push_str(&format!(" · {s}"));
                         }
+                        if let Some(n) = r.notes.first() {
+                            self.status.push_str(&format!(" · {n}"));
+                        }
                     }
                     Err(e) => self.status = format!("扫描失败:{e}"),
                 }
