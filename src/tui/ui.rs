@@ -19,13 +19,81 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_top(f, app, top_a);
     draw_tree(f, app, tree_a);
     draw_list(f, app, list_a);
-    // 底行:左侧状态/扫描进度,右侧常驻 "? 帮助" 提示。
-    let [status_l, status_r] = Layout::horizontal([Constraint::Min(0), Constraint::Length(7)]).areas(status_a);
+    // 底行:左侧状态/扫描进度,右侧常驻关键键位提示(按宽度从后向前截断)。
+    let hints = key_hints(app);
+    let full = hints
+        .iter()
+        .map(|(k, v)| width(k) + 1 + width(v))
+        .sum::<usize>()
+        + 3 * hints.len().saturating_sub(1);
+    let keep = (size.width as usize).saturating_sub(16).min(full);
+    // 从前往后累计,放不下的尾部丢弃。
+    let mut used = 0usize;
+    let mut n = 0usize;
+    for (k, v) in &hints {
+        let w = width(k) + 1 + width(v) + if n == 0 { 0 } else { 3 };
+        if used + w > keep {
+            break;
+        }
+        used += w;
+        n += 1;
+    }
+    let hint_txt: String = hints[..n]
+        .iter()
+        .map(|(k, v)| format!("{k} {v}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let [status_l, status_r] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(used as u16)]).areas(status_a);
     draw_status(f, app, status_l);
-    f.render_widget(Paragraph::new(Line::styled("? 帮助", Style::default().fg(Color::DarkGray))), status_r);
+    f.render_widget(
+        Paragraph::new(Line::styled(hint_txt, Style::default().fg(Color::DarkGray))),
+        status_r,
+    );
     if app.show_help {
         draw_help(f, size);
     }
+}
+
+/// 底栏常驻键位提示;列表顺序 = 宽度不够时的保留优先级。
+fn key_hints(app: &App) -> Vec<(&'static str, &'static str)> {
+    if app.input.is_some() {
+        return vec![("Enter", "开始搜索"), ("Esc", "取消")];
+    }
+    if app.mode_search {
+        return vec![
+            ("↑↓", "移动"),
+            ("Enter", "跳转目录"),
+            ("Esc", "退出搜索"),
+            ("q", "退出"),
+            ("?", "全部键位"),
+        ];
+    }
+    if matches!(app.pane, Pane::Tree) {
+        return vec![
+            ("↑↓", "移动"),
+            ("l/Enter", "展开进入"),
+            ("h", "折叠/回父"),
+            ("Tab", "切到列表"),
+            ("/", "搜索"),
+            ("s", "排序"),
+            ("f", "筛选"),
+            ("r", "增量扫描"),
+            ("q", "退出"),
+            ("?", "全部键位"),
+        ];
+    }
+    vec![
+        ("↑↓", "移动"),
+        ("Enter", "返回上级"),
+        ("Tab", "切到目录树"),
+        ("g/G", "首/末行"),
+        ("/", "搜索"),
+        ("s", "排序"),
+        ("f", "筛选"),
+        ("q", "退出"),
+        ("?", "全部键位"),
+    ]
 }
 
 fn draw_help(f: &mut Frame, size: Rect) {
