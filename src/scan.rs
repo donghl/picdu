@@ -344,7 +344,7 @@ fn scan_inner(
         drop(dir_tx);
         drop(ev_tx);
         // 主线程即单写者:避免 SQLite 写锁竞争,事务按批提交。
-        writer_loop(conn, &ev_rx)
+        writer_loop(conn, &ev_rx, &cancel)
     })?;
 
     stop.store(true, Ordering::Relaxed);
@@ -631,10 +631,16 @@ fn push_row(
     });
 }
 
-fn writer_loop(conn: &mut Connection, ev_rx: &Receiver<Ev>) -> Result<()> {
+fn writer_loop(conn: &mut Connection, ev_rx: &Receiver<Ev>, cancel: &AtomicBool) -> Result<()> {
     let mut tx = conn.transaction()?;
     let mut since = 0usize;
     while let Ok(ev) = ev_rx.recv() {
+        // 取消后丢弃积压事件(取消轮本就建议全量重扫),否则退出前要提交
+        // 几十万行残留事件,q 退出能拖几十秒。
+        if cancel.load(Ordering::Relaxed) {
+            while ev_rx.try_recv().is_ok() {}
+            break;
+        }
         match ev {
             Ev::DirUpsert { id, root_id, parent_id, name, path, mtime, scan_gen, walked } => {
                 tx.execute(
