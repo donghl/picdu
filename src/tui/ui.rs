@@ -103,8 +103,13 @@ fn draw_tree(f: &mut Frame, app: &mut App, a: Rect) {
     let mut lines: Vec<Line> = Vec::new();
     for i in start..app.visible.len().min(start + h) {
         let id = app.visible[i];
-        let Some(n) = app.nodes.get(&id) else { continue };
         let sel = i == app.tree_cursor && matches!(app.pane, Pane::Tree);
+        if id == crate::tui::PARENT {
+            let s = "  ^ .. 上级目录";
+            lines.push(Line::styled(s, if sel { sel_style() } else { Style::default().fg(Color::DarkGray) }));
+            continue;
+        }
+        let Some(n) = app.nodes.get(&id) else { continue };
         let marker = if n.expanded {
             "v "
         } else if n.agg_files == 0 {

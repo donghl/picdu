@@ -18,6 +18,7 @@ use crate::model;
 use crate::{db, scan};
 
 const STEP: usize = 400;
+pub(crate) const PARENT: i64 = -1;
 const KINDS: [&str; 7] = ["media", "image", "video", "audio", "archive", "doc", "other"];
 
 pub fn run(db_path: &Path, fts_ok: bool, auto_scan: Option<bool>) -> Result<()> {
@@ -75,6 +76,7 @@ enum Sort {
     Kind,
 }
 
+#[derive(Debug)]
 enum Pane {
     Tree,
     List,
@@ -210,6 +212,7 @@ impl App {
                 self.list_reload(conn);
             }
         }
+        self.refresh_parent_row(conn);
         Ok(())
     }
 
@@ -249,6 +252,34 @@ impl App {
                     self.descendants(k, out);
                 }
             }
+        }
+    }
+
+    /// 树顶虚拟行:当前目录的上级。游标可为 -1,不是真实节点。
+    fn refresh_parent_row(&mut self, conn: &Connection) {
+        if self.visible.first().is_some_and(|&x| x == PARENT) {
+            self.visible.remove(0);
+            self.tree_cursor = self.tree_cursor.saturating_sub(1);
+        }
+        let p = conn
+            .query_row("SELECT parent_id FROM dirs WHERE id = ?1", [self.cur_dir], |r| r.get::<_, Option<i64>>(0))
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        if self.cur_dir != 0 && p != 0 {
+            self.visible.insert(0, PARENT);
+            self.tree_cursor += 1;
+        }
+    }
+
+    fn go_parent(&mut self, conn: &Connection) {
+        let p = conn
+            .query_row("SELECT parent_id FROM dirs WHERE id = ?1", [self.cur_dir], |r| r.get::<_, Option<i64>>(0))
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        if p != 0 {
+            self.jump_to_dir(conn, p);
         }
     }
 
@@ -316,6 +347,8 @@ impl App {
     }
 
     fn list_reload(&mut self, conn: &Connection) {
+        // cur_dir 的所有变更路径都会走到这里,树顶 ".." 行统一在此同步。
+        self.refresh_parent_row(conn);
         self.cur_path = conn
             .query_row("SELECT path FROM dirs WHERE id = ?1", [self.cur_dir], |r| r.get::<_, Vec<u8>>(0))
             .ok();
@@ -643,7 +676,9 @@ impl App {
             KeyCode::Char('l') | KeyCode::Right => match self.pane {
                 Pane::Tree => {
                     if let Some(id) = self.cur_tree_id() {
-                        if self.nodes.get(&id).is_some_and(|n| n.expanded) {
+                        if id == PARENT {
+                            self.go_parent(conn);
+                        } else if self.nodes.get(&id).is_some_and(|n| n.expanded) {
                             self.pane = Pane::List;
                         } else {
                             let _ = self.expand(conn, id);
@@ -674,9 +709,13 @@ impl App {
                 } else if matches!(self.pane, Pane::Tree)
                     && let Some(id) = self.cur_tree_id()
                 {
-                    self.cur_dir = id;
-                    self.list_reload(conn);
-                    self.pane = Pane::List;
+                    if id == PARENT {
+                        self.go_parent(conn);
+                    } else {
+                        self.cur_dir = id;
+                        self.list_reload(conn);
+                        self.pane = Pane::List;
+                    }
                 }
             }
             KeyCode::Char('?') => self.show_help = true,
@@ -724,7 +763,7 @@ impl App {
             && !self.visible.is_empty()
         {
             let id = self.visible[self.tree_cursor];
-            if id != self.cur_dir && !self.mode_search {
+            if id != self.cur_dir && id != PARENT && !self.mode_search {
                 self.cur_dir = id;
                 self.list_reload(conn);
             }
@@ -752,7 +791,9 @@ impl App {
                         self.tree_cursor = idx;
                         self.pane = Pane::Tree;
                         let id = self.visible[idx];
-                        if !self.mode_search && id != self.cur_dir {
+                        if id == PARENT {
+                            self.go_parent(conn);
+                        } else if !self.mode_search && id != self.cur_dir {
                             self.cur_dir = id;
                             self.list_reload(conn);
                         }
