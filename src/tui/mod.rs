@@ -763,25 +763,8 @@ impl App {
             }
             _ => {}
         }
-        // 树光标移动后同步列表
-        if matches!(
-            code,
-            KeyCode::Char('j' | 'k' | 'd' | 'u' | 'g' | 'G')
-                | KeyCode::Up
-                | KeyCode::Down
-                | KeyCode::PageUp
-                | KeyCode::PageDown
-                | KeyCode::Home
-                | KeyCode::End
-        ) && matches!(self.pane, Pane::Tree)
-            && !self.visible.is_empty()
-        {
-            let id = self.visible[self.tree_cursor];
-            if id != self.cur_dir && id != PARENT && !self.mode_search {
-                self.cur_dir = id;
-                self.list_reload(conn);
-            }
-        }
+        // 树栏光标移动只移动光标;切换当前目录仅由显式操作完成
+        // (Enter / l / 鼠标点击),避免"移动光标导致 .. 行消失"的困惑。
     }
 
     fn on_mouse(&mut self, conn: &Connection, ev: MouseEvent) {
