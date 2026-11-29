@@ -22,15 +22,27 @@ pub fn open(path: &Path) -> Result<Connection> {
 
 /// 建表 + 插入目录锚点行 id=0(扫描根目录都挂在它下面)。
 /// 返回 false 表示该 SQLite 构建不支持 FTS5(文件名全文搜索不可用)。
-pub fn init_schema(conn: &Connection) -> Result<bool> {
+pub fn init_schema(conn: &mut Connection) -> Result<bool> {
     // 索引可以随时安全重建:schema 版本不符直接推倒旧表重建(开发期策略)。
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;")?;
     let want = SCHEMA_VERSION.to_string();
-    let ver: Option<String> = conn
-        .query_row("SELECT v FROM meta WHERE k='schema_version'", [], |r| r.get(0))
-        .optional()?;
+    // meta 表不存在 → ver=None → 走重建分支。存在但查询失败必须报错传播,
+    // 绝不能当"无版本"触发 DROP 清空已有索引。
+    let has_meta = conn
+        .query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'", [], |_| Ok(true))
+        .unwrap_or(false);
+    let ver: Option<String> = if has_meta {
+        conn.query_row("SELECT v FROM meta WHERE k='schema_version'", [], |r| r.get(0))
+            .optional()?
+    } else {
+        None
+    };
+    // BEGIN IMMEDIATE:先拿写锁再动 schema。若用默认 deferred,本连接先读
+    // meta 再写会走"读事务升写锁",WAL 下与其他 writer 冲突时 busy_timeout
+    // 不等待、直接 database is locked —— 扫描进行中启动 CLI/TUI 就会随机失败。
+    conn.busy_timeout(std::time::Duration::from_secs(30))?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if ver.as_deref() != Some(want.as_str()) {
-        conn.execute_batch(
+        tx.execute_batch(
             "DROP TABLE IF EXISTS filesearch;
              DROP TRIGGER IF EXISTS files_ai;
              DROP TRIGGER IF EXISTS files_ad;
@@ -40,7 +52,7 @@ pub fn init_schema(conn: &Connection) -> Result<bool> {
              DROP TABLE IF EXISTS roots;",
         )?;
     }
-    conn.execute_batch(
+    tx.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;
 
@@ -103,14 +115,14 @@ pub fn init_schema(conn: &Connection) -> Result<bool> {
         "#,
     )?;
     // 目录锚点行
-    conn.execute(
+    tx.execute(
         "INSERT INTO dirs(id, root_id, parent_id, name, path, mtime, gen, agg_files, agg_bytes)
          VALUES (0, 0, NULL, x'', x'', 0, 0, 0, 0) ON CONFLICT(id) DO NOTHING",
         [],
     )?;
     // 外部内容 FTS5 + 触发器:files 行的一切增删(含 INSERT OR REPLACE、剪枝)
     // 自动同步全文索引,不产生孤儿行。构建失败 = 此 SQLite 无 FTS5。
-    let fts_ok = match conn.execute_batch(
+    let fts_ok = match tx.execute_batch(
         "CREATE VIRTUAL TABLE IF NOT EXISTS filesearch
            USING fts5(name, content='files', content_rowid='id', tokenize='unicode61');
          CREATE TRIGGER IF NOT EXISTS files_ai AFTER INSERT ON files BEGIN
@@ -127,11 +139,12 @@ pub fn init_schema(conn: &Connection) -> Result<bool> {
         Ok(()) => true,
         Err(_) => false,
     };
-    conn.execute(
+    tx.execute(
         "INSERT INTO meta(k, v) VALUES('schema_version', ?1)
          ON CONFLICT(k) DO UPDATE SET v = excluded.v",
         [SCHEMA_VERSION.to_string()],
     )?;
+    tx.commit()?;
     Ok(fts_ok)
 }
 

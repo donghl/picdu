@@ -9,8 +9,8 @@ use picdu::{db, query, scan};
 use rusqlite::Connection;
 
 fn open(db_path: &Path) -> Connection {
-    let c = db::open(db_path).unwrap();
-    assert!(db::init_schema(&c).unwrap());
+    let mut c = db::open(db_path).unwrap();
+    assert!(db::init_schema(&mut c).unwrap());
     c
 }
 

@@ -134,7 +134,7 @@ pub fn run() -> Result<()> {
     let cli = Cli::parse();
     let db_path = query::db_path(cli.db.as_deref())?;
     let mut conn = db::open(&db_path)?;
-    let fts_ok = db::init_schema(&conn)?;
+    let fts_ok = db::init_schema(&mut conn)?;
 
     match cli.cmd {
         // 裸 picdu [目录]:登记根目录 → TUI,后台自动扫描(首次全量,之后增量)。

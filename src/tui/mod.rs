@@ -23,10 +23,11 @@ const KINDS: [&str; 7] = ["media", "image", "video", "audio", "archive", "doc", 
 
 pub fn run(db_path: &Path, fts_ok: bool, auto_scan: Option<bool>) -> Result<()> {
     let mut conn = db::open(db_path)?;
+    db::init_schema(&mut conn)?;
     // TUI 主线程只做浏览查询:后台扫描 writer 提交大批量时宁可立刻返回 BUSY
-    // (列表暂显旧数据)也不能把按键循环卡死几十秒。
+    // (列表暂显旧数据)也不能把按键循环卡死几十秒。init_schema 内部会临时
+    // 用长超时等写锁,这里必须在其之后收紧。
     conn.busy_timeout(std::time::Duration::from_millis(100))?;
-    db::init_schema(&conn)?;
     let mut app = App::new(&conn, db_path, fts_ok);
     // 裸 picdu 启动:首帧即带后台扫描(Some(incremental):true=增量,false=全量)。
     if let Some(incremental) = auto_scan {
@@ -571,7 +572,7 @@ impl App {
                 Ok(c) => c,
                 Err(e) => return send(Err(e.to_string())),
             };
-            if let Err(e) = db::init_schema(&mc) {
+            if let Err(e) = db::init_schema(&mut mc) {
                 return send(Err(e.to_string()));
             }
             let opts = scan::Opts {
