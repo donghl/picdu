@@ -25,11 +25,14 @@ pub fn open(path: &Path) -> Result<Connection> {
 pub fn init_schema(conn: &mut Connection) -> Result<bool> {
     // 索引可以随时安全重建:schema 版本不符直接推倒旧表重建(开发期策略)。
     let want = SCHEMA_VERSION.to_string();
-    // meta 表不存在 → ver=None → 走重建分支。存在但查询失败必须报错传播,
-    // 绝不能当"无版本"触发 DROP 清空已有索引。
+    // meta 表不存在 → ver=None → 走重建分支。任何其他查询错误(锁/损坏)
+    // 必须报错传播:绝不能当"无版本"触发 DROP,那会清空整个索引库。
+    // sqlite_master 是系统表,自身永不存在"no such table"错误,NoRows 唯一
+    // 对应"meta 确实不存在"。
     let has_meta = conn
         .query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'", [], |_| Ok(true))
-        .unwrap_or(false);
+        .optional()?
+        .is_some();
     let ver: Option<String> = if has_meta {
         conn.query_row("SELECT v FROM meta WHERE k='schema_version'", [], |r| r.get(0))
             .optional()?

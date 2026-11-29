@@ -31,7 +31,8 @@ pub fn run(db_path: &Path, fts_ok: bool, auto_scan: Option<bool>) -> Result<()> 
     let mut app = App::new(&conn, db_path, fts_ok);
     // 裸 picdu 启动:首帧即带后台扫描(Some(incremental):true=增量,false=全量)。
     if let Some(incremental) = auto_scan {
-        app.start_scan(incremental);
+        let rp = app.root_paths.clone();
+        app.start_scan(incremental, &rp);
     }
     let mut term = ratatui::init();
     let res = app.event_loop(&mut conn, &mut term);
@@ -548,17 +549,26 @@ impl App {
 
     // ---------- 扫描 ----------
 
-    fn start_scan(&mut self, incremental: bool) {
+    fn start_scan(&mut self, incremental: bool, roots: &[PathBuf]) {
         if self.scan_st.is_some() {
             self.status = "扫描进行中,请等待".to_string();
             return;
         }
-        if self.root_paths.is_empty() {
+        if roots.is_empty() {
             self.status = "索引中没有根目录,请先在命令行运行 picdu scan <目录>".to_string();
             return;
         }
         let db_path = self.db_path.clone();
-        let roots = self.root_paths.clone();
+        let roots = roots.to_vec();
+        let scan_label = if incremental {
+            if roots.len() == 1 {
+                format!("增量扫描 {} …", roots[0].display())
+            } else {
+                "增量扫描中…".to_string()
+            }
+        } else {
+            "全量扫描中…".to_string()
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let counters = Arc::new(scan::Counters::default());
         let (tx, rx) = channel::<std::result::Result<scan::Report, String>>();
@@ -594,7 +604,7 @@ impl App {
         self.scan_st = Some(ScanState { incremental, started: Instant::now(), counters });
         self.cancel = Some(cancel);
         self.done_rx = Some(rx);
-        self.status = if incremental { "增量扫描中…" } else { "全量扫描中…" }.to_string();
+        self.status = scan_label;
     }
 
     /// 退出 TUI 时:通知扫描线程停止并等待其把已扫批次提交入库(最多 5 秒)。
@@ -812,8 +822,29 @@ impl App {
                 };
                 self.list_reload(conn);
             }
-            KeyCode::Char('r') => self.start_scan(true),
-            KeyCode::Char('a') => self.start_scan(false),
+            KeyCode::Char('r') => {
+                // 增量扫描只刷当前目录所属的根:浏览时刷新正在看的部分,其他根不动。
+                let target: Option<PathBuf> = if self.cur_dir > 0 {
+                    conn.query_row(
+                        "SELECT r.path FROM dirs d JOIN roots r ON r.id = d.root_id WHERE d.id = ?1",
+                        [self.cur_dir],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+                    .map(PathBuf::from)
+                } else {
+                    None
+                };
+                let roots: Vec<PathBuf> = match target {
+                    Some(p) => vec![p],
+                    None => self.root_paths.clone(),
+                };
+                self.start_scan(true, &roots);
+            }
+            KeyCode::Char('a') => {
+                let rp = self.root_paths.clone();
+                self.start_scan(false, &rp);
+            }
             KeyCode::Char('c') => {
                 if let Some(c) = &self.cancel {
                     c.store(true, Ordering::Relaxed);
