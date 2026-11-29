@@ -279,7 +279,13 @@ fn draw_status(f: &mut Frame, app: &mut App, a: Rect) {
     }
     if let Some(st) = &app.scan_st {
         let (files, dirs, bytes, errors) = st.counters.snapshot();
-        let mut line = format!(
+        // 操作提示(扫描目标根、删除拒绝等)放最前:长进度串不得挤掉它。
+        let mut line = String::new();
+        if !app.status.is_empty() {
+            line.push_str(&app.status);
+            line.push_str(" ┃ ");
+        }
+        line.push_str(&format!(
             "{}扫描 {:.0}s · {} 文件 {} 目录 {} · {} 错误",
             if st.incremental { "增量" } else { "全量" },
             st.started.elapsed().as_secs_f32(),
@@ -287,12 +293,7 @@ fn draw_status(f: &mut Frame, app: &mut App, a: Rect) {
             dirs,
             model::fmt_bytes(bytes),
             errors
-        );
-        // 扫描期间操作提示(如删除拒绝)也要可见:追加在进度后。
-        if !app.status.is_empty() {
-            line.push_str(" ┃ ");
-            line.push_str(&app.status);
-        }
+        ));
         f.render_widget(Paragraph::new(Line::styled(clip(&line, a.width as usize), Style::default().fg(Color::Yellow))), a);
         return;
     }
