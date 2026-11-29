@@ -112,6 +112,7 @@ pub struct App {
     status: String,
     show_help: bool,
     list_parent: bool,
+    parent_at_top: bool,
 
     pane: Pane,
     scan_st: Option<ScanState>,
@@ -145,6 +146,7 @@ impl App {
             status: String::new(),
             show_help: false,
             list_parent: false,
+            parent_at_top: false,
             pane: Pane::Tree,
             scan_st: None,
             cancel: None,
@@ -257,7 +259,7 @@ impl App {
         }
     }
 
-    /// 树顶虚拟行:当前目录的上级。游标可为 -1,不是真实节点。
+    /// 树顶虚拟行:当前目录的上级;扫描顶层也保留该行(置灰)。
     fn refresh_parent_row(&mut self, conn: &Connection) {
         if self.visible.first().is_some_and(|&x| x == PARENT) {
             self.visible.remove(0);
@@ -268,7 +270,8 @@ impl App {
             .ok()
             .flatten()
             .unwrap_or(0);
-        self.list_parent = !self.mode_search && self.cur_dir != 0 && p != 0;
+        self.list_parent = !self.mode_search;
+        self.parent_at_top = self.cur_dir == 0 || p == 0;
         if self.list_parent {
             self.visible.insert(0, PARENT);
             self.tree_cursor += 1;

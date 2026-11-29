@@ -173,7 +173,11 @@ fn draw_tree(f: &mut Frame, app: &mut App, a: Rect) {
         let id = app.visible[i];
         let sel = i == app.tree_cursor && matches!(app.pane, Pane::Tree);
         if id == crate::tui::PARENT {
-            let s = "  ^ .. 上级目录";
+            let s = if app.parent_at_top {
+                "  ^ .. 已在顶层"
+            } else {
+                "  ^ .. 上级目录"
+            };
             lines.push(Line::styled(s, if sel { sel_style() } else { Style::default().fg(Color::DarkGray) }));
             continue;
         }
@@ -213,7 +217,11 @@ fn draw_list(f: &mut Frame, app: &mut App, a: Rect) {
         let style = if sel { sel_style() } else { Style::default() };
         if app.list_parent && abs == 0 {
             lines.push(Line::styled(
-                "..  上级目录",
+                if app.parent_at_top {
+                    "..  已在顶层"
+                } else {
+                    "..  上级目录"
+                },
                 if sel { sel_style() } else { Style::default().fg(Color::DarkGray) },
             ));
             continue;
