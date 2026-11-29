@@ -18,7 +18,7 @@ use crate::model;
 use crate::{db, scan};
 
 const STEP: usize = 400;
-const KINDS: [&str; 6] = ["image", "video", "audio", "archive", "doc", "other"];
+const KINDS: [&str; 7] = ["media", "image", "video", "audio", "archive", "doc", "other"];
 
 pub fn run(db_path: &Path, fts_ok: bool, auto_scan: Option<bool>) -> Result<()> {
     let mut conn = db::open(db_path)?;
@@ -134,7 +134,7 @@ impl App {
             cur_path: None,
             sort: Sort::Size,
             desc: true,
-            kind_filter: None,
+            kind_filter: Some("media"),
             mode_search: false,
             search_query: String::new(),
             input: None,
@@ -150,7 +150,7 @@ impl App {
         if let Err(e) = app.rebuild_tree(conn, None) {
             app.status = format!("加载失败: {e}");
         }
-        app.status = "j/k 移动 · l 展开 · Tab 换栏 · / 搜索 · r 增量扫描".to_string();
+        app.status = "j/k 移动 · l 展开 · Tab 换栏 · f 筛选类型 · / 搜索 · r 增量扫描".to_string();
         app
     }
 
@@ -289,18 +289,26 @@ impl App {
             if self.fts_ok {
                 let q = fts_query(&self.search_query).unwrap_or_default();
                 if !q.is_empty() {
-                    return format!(
+                    let mut s = format!(
                         "FROM filesearch fs JOIN files f ON f.id = fs.rowid JOIN dirs d ON d.id = f.dir_id WHERE filesearch MATCH '{}'",
                         q.replace('\'', "''")
                     );
+                    if let Some(k) = self.kind_filter {
+                        s.push_str(&kind_sql(k));
+                    }
+                    return s;
                 }
             }
             let pat = format!("%{}%", like_escape(&self.search_query.to_lowercase()));
-            return format!("FROM files f JOIN dirs d ON d.id = f.dir_id WHERE lower(f.name) LIKE '{pat}' ESCAPE '\\'");
+            let mut s = format!("FROM files f JOIN dirs d ON d.id = f.dir_id WHERE lower(f.name) LIKE '{pat}' ESCAPE '\\'");
+            if let Some(k) = self.kind_filter {
+                s.push_str(&kind_sql(k));
+            }
+            return s;
         }
         let mut s = format!("FROM files f JOIN dirs d ON d.id = f.dir_id WHERE f.dir_id = {}", self.cur_dir);
         if let Some(k) = self.kind_filter {
-            s.push_str(&format!(" AND f.kind = '{k}'"));
+            s.push_str(&kind_sql(k));
         }
         s
     }
@@ -817,6 +825,15 @@ fn load_root_dirs(conn: &Connection) -> rusqlite::Result<Vec<(i64, String, i64, 
         v.push((id, String::from_utf8_lossy(&path).into_owned(), af, ab));
     }
     Ok(v)
+}
+
+/// TUI 类型筛选 SQL 片段("media" 为虚拟类:非 other 全部;KINDS 全为内部常量)。
+fn kind_sql(k: &str) -> String {
+    if k == "media" {
+        " AND f.kind != 'other'".to_string()
+    } else {
+        format!(" AND f.kind = '{k}'")
+    }
 }
 
 fn next_kind(cur: Option<&'static str>) -> Option<&'static str> {

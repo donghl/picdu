@@ -208,14 +208,22 @@ pub fn ls(conn: &Connection, a: &LsArgs) -> Result<()> {
     if !a.under {
         add!("dir_id = ", dir_id);
     }
-    let kinds: Result<Vec<&'static str>> = a
-        .kind
-        .iter()
-        .flat_map(|s| s.split(','))
-        .map(|s| Ok(Kind::parse(s)?.as_str()))
-        .collect();
-    let kinds = kinds?;
-    if !kinds.is_empty() {
+    let mut kinds: Vec<&'static str> = Vec::new();
+    let mut kind_all = false;
+    for s in if a.kind.is_empty() {
+        vec!["media"]
+    } else {
+        a.kind.iter().flat_map(|s| s.split(',')).collect()
+    } {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "media" | "媒体" => kinds.extend_from_slice(&["image", "video", "audio", "archive", "doc"]),
+            "all" | "全部" | "*" => kind_all = true,
+            other => kinds.push(Kind::parse(other)?.as_str()),
+        }
+    }
+    if !kind_all && !kinds.is_empty() {
+        kinds.sort_unstable();
+        kinds.dedup();
         let mut marks = Vec::new();
         for k in kinds {
             args.push(Box::new(k.to_string()));
@@ -350,8 +358,10 @@ pub fn top(conn: &Connection, a: &TopArgs) -> Result<()> {
             where_sql.push_str(&format!(" AND {}?{}", $sql, args.len()));
         }};
     }
-    if let Some(k) = &a.kind {
-        add!("f.kind = ", Kind::parse(k)?.as_str().to_string());
+    // 本工具定位媒体整理:默认只看媒体,--kind all 恢复全量。
+    let kind = a.kind.clone().unwrap_or_else(|| "media".to_string());
+    if let Some(c) = Kind::condition("f.kind", &kind)? {
+        where_sql.push_str(&format!(" AND {c}"));
     }
     if let Some(e) = &a.ext {
         add!("lower(f.name) LIKE ", format!("%.{}", clean_ext(e)?));

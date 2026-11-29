@@ -63,7 +63,7 @@ enum Cmd {
         /// 递归列出整棵子树
         #[arg(long)]
         under: bool,
-        /// 按类型过滤,逗号分隔: image,video,audio,archive,doc,other
+        /// 类型过滤,逗号分隔: media(默认,除 other 外全部)/all/image/video/audio/archive/doc/other
         #[arg(long)]
         kind: Vec<String>,
         /// 按扩展名过滤,逗号分隔: jpg,heic
@@ -101,8 +101,10 @@ enum Cmd {
     Top {
         #[arg(short = 'n', long, default_value_t = 20)]
         n: i64,
+        /// 类型: media(默认,除 other 外全部)/all/image/video/audio/archive/doc/other
         #[arg(long)]
         kind: Option<String>,
+        /// 扩展名过滤,逗号分隔
         #[arg(long)]
         ext: Option<String>,
     },

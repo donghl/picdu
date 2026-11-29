@@ -35,7 +35,16 @@ fn draw_top(f: &mut Frame, app: &App, a: Rect) {
         app.list.total,
         model::fmt_bytes(app.list.total_bytes.max(0) as u64),
         if app.desc { " ↓" } else { " ↑" },
-        app.kind_filter.unwrap_or("全部")
+        match app.kind_filter {
+            None => "全部",
+            Some("media") => "媒体",
+            Some("image") => "图片",
+            Some("video") => "视频",
+            Some("audio") => "音频",
+            Some("archive") => "压缩包",
+            Some("doc") => "文档",
+            _ => "其他",
+        }
     ));
     if app.mode_search {
         line.push_str(&format!(" · 搜索\"{}\"", app.search_query));

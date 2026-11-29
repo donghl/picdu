@@ -39,7 +39,16 @@ impl Kind {
             "archive" | "arch" | "压缩包" => Ok(Kind::Archive),
             "doc" | "document" | "文档" => Ok(Kind::Doc),
             "other" | "其他" => Ok(Kind::Other),
-            _ => bail!("未知类型 {s:?},可选: image/video/audio/archive/doc/other"),
+            _ => bail!("未知类型 {s:?},可选: media/all/image/video/audio/archive/doc/other"),
+        }
+    }
+
+    /// 类型筛选 SQL 条件。虚拟类别:media=除 other 外全部,all=不筛选。
+    pub fn condition(col: &str, v: &str) -> Result<Option<String>> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "media" | "媒体" => Ok(Some(format!("{col} != 'other'"))),
+            "all" | "全部" | "*" => Ok(None),
+            other => Ok(Some(format!("{col} = '{}'", Self::parse(other)?.as_str()))),
         }
     }
 }
