@@ -14,7 +14,8 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
-         PRAGMA foreign_keys=OFF;",
+         PRAGMA foreign_keys=OFF;
+         PRAGMA busy_timeout=4000;",
     )?;
     Ok(conn)
 }

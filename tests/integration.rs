@@ -274,3 +274,25 @@ fn protected_paths_rejected() {
     assert!(cli::check_protected(std::slice::from_ref(&root), false).is_ok());
     assert!(cli::check_protected(&[PathBuf::from("/usr")], true).is_ok());
 }
+
+#[test]
+fn remove_root_cleans_index_only() {
+    let (_d, root, dbp) = full_setup("rmroot");
+    let mut conn = open(&dbp);
+    scan::scan(&mut conn, std::slice::from_ref(&root), &opts(false)).unwrap();
+    let rid: i64 = conn.query_row("SELECT id FROM roots", [], |r| r.get(0)).unwrap();
+    assert!(one_i64(&conn, "SELECT COUNT(*) FROM files") > 0);
+
+    scan::remove_root(&conn, rid).unwrap();
+    assert_eq!(one_i64(&conn, "SELECT COUNT(*) FROM roots"), 0);
+    assert_eq!(one_i64(&conn, "SELECT COUNT(*) FROM files"), 0);
+    // id=0 锚点行(db.rs 固定哨兵)不属于任何扫描根,必须保留
+    assert_eq!(one_i64(&conn, "SELECT COUNT(*) FROM dirs WHERE id != 0"), 0);
+    // 外部内容 FTS 由触发器联动清零,不留孤儿行
+    assert_eq!(one_i64(&conn, "SELECT COUNT(*) FROM filesearch"), 0);
+    // 磁盘文件一律不动
+    assert!(root.join("img").exists());
+    // 同一路径可重新收录
+    let r = scan::scan(&mut conn, std::slice::from_ref(&root), &opts(false)).unwrap();
+    assert_eq!(r.files, 8);
+}

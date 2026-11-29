@@ -97,14 +97,14 @@ fn key_hints(app: &App) -> Vec<(&'static str, &'static str)> {
 }
 
 fn draw_help(f: &mut Frame, size: Rect) {
-    // 10 行内容 + 上下边框,14 行终端(h=12)刚好放下;更矮则截断保留顶部键位。
+    // 11 行内容 + 上下边框,15 行终端(h=13)刚好放下;更矮则截断保留顶部键位。
     let w = 54u16.min(size.width.saturating_sub(2));
-    let h = 12u16.min(size.height.saturating_sub(2));
+    let h = 13u16.min(size.height.saturating_sub(2));
     if w < 30 || h < 6 {
         return;
     }
     let area = Rect::new((size.width - w) / 2, (size.height - h) / 2, w, h);
-    let rows: [(&str, &str); 10] = [
+    let rows: [(&str, &str); 11] = [
         ("j/k ↑↓ · d/u PgUpDn", "移动 / 半页滚动"),
         ("g/G Home/End", "跳到顶 / 底"),
         ("Tab", "树 ↔ 列表 换栏"),
@@ -114,6 +114,7 @@ fn draw_help(f: &mut Frame, size: Rect) {
         ("f", "切换类型筛选"),
         ("s / S", "升降序 / 换排序列"),
         ("r / a / c", "增量 / 全量扫描 / 取消"),
+        ("X", "删除光标所在扫描根(仅索引)"),
         ("q / Esc", "退出(搜索时=返回)"),
     ];
     let mut lines = Vec::new();
@@ -278,7 +279,7 @@ fn draw_status(f: &mut Frame, app: &mut App, a: Rect) {
     }
     if let Some(st) = &app.scan_st {
         let (files, dirs, bytes, errors) = st.counters.snapshot();
-        let line = format!(
+        let mut line = format!(
             "{}扫描 {:.0}s · {} 文件 {} 目录 {} · {} 错误",
             if st.incremental { "增量" } else { "全量" },
             st.started.elapsed().as_secs_f32(),
@@ -287,6 +288,11 @@ fn draw_status(f: &mut Frame, app: &mut App, a: Rect) {
             model::fmt_bytes(bytes),
             errors
         );
+        // 扫描期间操作提示(如删除拒绝)也要可见:追加在进度后。
+        if !app.status.is_empty() {
+            line.push_str(" ┃ ");
+            line.push_str(&app.status);
+        }
         f.render_widget(Paragraph::new(Line::styled(clip(&line, a.width as usize), Style::default().fg(Color::Yellow))), a);
         return;
     }

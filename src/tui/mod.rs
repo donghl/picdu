@@ -23,6 +23,9 @@ const KINDS: [&str; 7] = ["media", "image", "video", "audio", "archive", "doc", 
 
 pub fn run(db_path: &Path, fts_ok: bool, auto_scan: Option<bool>) -> Result<()> {
     let mut conn = db::open(db_path)?;
+    // TUI 主线程只做浏览查询:后台扫描 writer 提交大批量时宁可立刻返回 BUSY
+    // (列表暂显旧数据)也不能把按键循环卡死几十秒。
+    conn.busy_timeout(std::time::Duration::from_millis(100))?;
     db::init_schema(&conn)?;
     let mut app = App::new(&conn, db_path, fts_ok);
     // 裸 picdu 启动:首帧即带后台扫描(Some(incremental):true=增量,false=全量)。
@@ -118,6 +121,7 @@ pub struct App {
     scan_st: Option<ScanState>,
     cancel: Option<Arc<AtomicBool>>,
     done_rx: Option<Receiver<std::result::Result<scan::Report, String>>>,
+    pending_del: Option<i64>,
 
     layout_tree: Rect,
     layout_list: Rect,
@@ -151,6 +155,7 @@ impl App {
             scan_st: None,
             cancel: None,
             done_rx: None,
+            pending_del: None,
             layout_tree: Rect::default(),
             layout_list: Rect::default(),
         };
@@ -163,6 +168,42 @@ impl App {
     }
 
     // ---------- 树 ----------
+
+    /// 删除扫描根:仅移除 roots/dirs/files 索引行(FTS 由触发器联动清理),
+    /// 绝不触碰磁盘文件。重建后的树与根列表立即生效。
+    fn delete_root(&mut self, conn: &Connection, rid: i64) {
+        self.pending_del = None;
+        let path: String = conn
+            .query_row("SELECT path FROM roots WHERE id = ?1", [rid], |r| r.get(0))
+            .unwrap_or_default();
+        // 主 conn busy_timeout 很短:删除自有重试兜底(扫描 writer 提交间隙)。
+        let mut busy = 0;
+        let del = loop {
+            match scan::remove_root(conn, rid) {
+                Ok(()) => break Ok(()),
+                Err(e) => {
+                    let busy_err = matches!(
+                        &e,
+                        rusqlite::Error::SqliteFailure(f, _)
+                            if f.code == rusqlite::ErrorCode::DatabaseBusy
+                    );
+                    if busy_err && busy < 10 {
+                        busy += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                        continue;
+                    }
+                    break Err(e);
+                }
+            }
+        };
+        if let Err(e) = del {
+            self.status = format!("删除扫描根失败:{e}");
+            return;
+        }
+        self.root_paths = load_root_paths(conn);
+        let _ = self.rebuild_tree(conn, None);
+        self.status = format!("已删除扫描根 {path}(仅索引,磁盘文件未动;用 scan <路径> 可重新收录)");
+    }
 
     fn rebuild_tree(&mut self, conn: &Connection, keep_dir: Option<i64>) -> Result<()> {
         let keep: Vec<i64> = match keep_dir {
@@ -588,6 +629,9 @@ impl App {
                             r.errors,
                             r.secs
                         );
+                        if r.errors > 0 && let Some(s) = r.error_samples.first() {
+                            self.status.push_str(&format!(" · {s}"));
+                        }
                     }
                     Err(e) => self.status = format!("扫描失败:{e}"),
                 }
@@ -637,6 +681,17 @@ impl App {
                     self.input = None;
                 }
                 _ => {}
+            }
+            return;
+        }
+        // 删除扫描根的确认拦截:y 执行,任意其他键取消。
+        if let Some(rid) = self.pending_del {
+            match code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => self.delete_root(conn, rid),
+                _ => {
+                    self.pending_del = None;
+                    self.status = "已取消删除".to_string();
+                }
             }
             return;
         }
@@ -762,6 +817,32 @@ impl App {
                 if let Some(c) = &self.cancel {
                     c.store(true, Ordering::Relaxed);
                     self.status = "正在取消扫描…".to_string();
+                }
+            }
+            KeyCode::Char('X') => {
+                if let Some(id) = self.cur_tree_id() {
+                    let root_row = conn
+                        .query_row(
+                            "SELECT root_id, parent_id FROM dirs WHERE id = ?1",
+                            [id],
+                            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+                        )
+                        .ok();
+                    match root_row {
+                        Some((rid, 0)) if rid > 0 => {
+                            let path: String = conn
+                                .query_row("SELECT path FROM roots WHERE id = ?1", [rid], |r| r.get(0))
+                                .unwrap_or_default();
+                            let gone = !std::path::Path::new(&path).exists();
+                            if self.scan_st.is_some() && !gone {
+                                self.status = "此根扫描中,不能删(等完成或按 c 取消)".to_string();
+                            } else {
+                                self.pending_del = Some(rid);
+                                self.status = format!("删除扫描根 {path}? y=删 / 其他键=取消(仅删索引,文件不动)");
+                            }
+                        }
+                        _ => self.status = "光标移到树中的扫描根行才能删除(X)".to_string(),
+                    }
                 }
             }
             _ => {}

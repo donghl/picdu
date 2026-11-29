@@ -56,6 +56,11 @@ enum Cmd {
     },
     /// 索引总体统计
     Stats,
+    /// 管理扫描根(只操作索引,不动磁盘文件)
+    Root {
+        #[command(subcommand)]
+        what: RootCmd,
+    },
     /// 列出目录内文件:排序/筛选/搜索,全部走 SQL 分页
     Ls {
         /// 目录(默认第一个扫描根)
@@ -112,6 +117,17 @@ enum Cmd {
     Tui,
     /// 显示数据库路径
     Db,
+}
+
+#[derive(Subcommand)]
+enum RootCmd {
+    /// 列出扫描根(标注已丢失的路径)
+    Ls,
+    /// 删除扫描根及其索引;磁盘文件一律不动
+    Rm {
+        /// 与 root ls 一致的路径字符串
+        path: String,
+    },
 }
 
 pub fn run() -> Result<()> {
@@ -188,6 +204,35 @@ pub fn run() -> Result<()> {
             }
         }
         Some(Cmd::Stats) => query::stats(&conn)?,
+        Some(Cmd::Root { what }) => match what {
+            RootCmd::Ls => {
+                let mut stmt = conn.prepare(
+                    "SELECT r.id, r.path,
+                            (SELECT agg_files FROM dirs WHERE root_id = r.id AND parent_id = 0)
+                     FROM roots r ORDER BY r.id",
+                )?;
+                let mut q = stmt.query([])?;
+                while let Some(r) = q.next()? {
+                    let id: i64 = r.get(0)?;
+                    let path: String = r.get(1)?;
+                    let files: Option<i64> = r.get(2)?;
+                    let mark = if std::path::Path::new(&path).exists() { "" } else { "  ← 路径已不存在" };
+                    println!("{id}\t{path}\t{} 文件{mark}", files.unwrap_or(0));
+                }
+            }
+            RootCmd::Rm { path } => {
+                let id = conn
+                    .query_row("SELECT id FROM roots WHERE path = ?1", [&path], |r| r.get::<_, i64>(0))
+                    .ok();
+                match id {
+                    Some(id) => {
+                        scan::remove_root(&conn, id)?;
+                        println!("已删除扫描根 {path}(仅索引,磁盘文件未动;scan <路径> 可重新收录)");
+                    }
+                    None => bail!("无此扫描根: {path}(用 picdu root ls 查看)"),
+                }
+            }
+        },
         Some(Cmd::Ls { dir, under, kind, ext, min_size, max_size, after, before, grep, sort, desc, limit, offset }) => {
             query::ls(
                 &conn,

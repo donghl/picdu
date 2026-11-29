@@ -188,11 +188,21 @@ fn scan_inner(
     let mut runs: Vec<(i64, i64, i64)> = Vec::new();
 
     for root in roots {
-        let canon = std::fs::canonicalize(root)
-            .with_context(|| format!("路径不存在或不可访问: {}", root.display()))?;
-        if !canon.is_dir() {
-            bail!("不是目录: {}", canon.display());
-        }
+        // 单个根不可用(已删除的路径、无权限)只跳过并报告,绝不牵连其余根。
+        let canon = match std::fs::canonicalize(root) {
+            Ok(c) if c.is_dir() => Ok(c),
+            Ok(_) => Err(anyhow::anyhow!("不是目录: {}", root.display())),
+            Err(e) => Err(anyhow::anyhow!("路径不存在或不可访问: {}({e})", root.display())),
+        };
+        let canon = match canon {
+            Ok(c) => c,
+            Err(e) => {
+                shared.counters.errors.fetch_add(1, Ordering::Relaxed);
+                shared.counters.samples.lock().unwrap().push(e.to_string());
+                eprintln!("跳过:{e}");
+                continue;
+            }
+        };
         let rpath = canon.to_string_lossy().into_owned();
         let root_row: Option<(i64, i64)> = conn
             .query_row(
@@ -276,6 +286,11 @@ fn scan_inner(
         runs.push((root_id, sgen, root_dir_id));
     }
 
+    if runs.is_empty() {
+        let list = shared.counters.samples.lock().unwrap();
+        bail!("无可扫描根:{}", list.join("; "));
+    }
+
     // 进度行(仅终端)
     let stop = Arc::new(AtomicBool::new(false));
     if !opts.silent && std::io::stderr().is_terminal() {
@@ -347,6 +362,19 @@ fn scan_inner(
         secs: started.elapsed().as_secs_f64(),
         cancelled,
     })
+}
+
+/// 删除扫描根的全部索引行(roots/dirs/files,FTS 由触发器联动清理)。
+/// 绝不触碰磁盘文件;重建索引用 `scan <路径>` 即可。
+pub fn remove_root(conn: &rusqlite::Connection, root_id: i64) -> rusqlite::Result<()> {
+    for sql in [
+        "DELETE FROM files WHERE root_id = ?1",
+        "DELETE FROM dirs WHERE root_id = ?1",
+        "DELETE FROM roots WHERE id = ?1",
+    ] {
+        conn.execute(sql, [root_id])?;
+    }
+    Ok(())
 }
 
 fn intern(shared: &Shared, parent: i64, name: &[u8]) -> (i64, bool, Option<i64>) {
@@ -643,13 +671,12 @@ fn writer_loop(conn: &mut Connection, ev_rx: &Receiver<Ev>) -> Result<()> {
 /// "所在目录本轮被 walked 且文件行未刷新"或"所在目录已不存在"时删除,
 /// 未 walked 目录的文件行原样保留。FTS 由触发器自动跟进。
 fn finalize(conn: &mut Connection, runs: &[(i64, i64, i64)], incremental: bool, cancelled: bool) -> Result<()> {
-    if cancelled {
-        return Ok(());
-    }
     let now = model::epoch_secs(SystemTime::now());
     for (root_id, sgen, root_dir) in runs {
         let tx = conn.transaction()?;
-        if incremental {
+        // 取消轮:数据不完整,禁止剪枝/清除;但聚合必须重算 —— 否则已入库的
+        // 文件在树里全是 0B,误导浏览决策(重算是纯读现表,对部分数据安全幂等)。
+        if incremental && !cancelled {
             tx.execute(
                 "DELETE FROM files WHERE root_id = ?1 AND gen < ?2
                      AND dir_id IN (SELECT id FROM dirs WHERE root_id = ?1 AND walked = 1)",
@@ -714,7 +741,9 @@ fn finalize(conn: &mut Connection, runs: &[(i64, i64, i64)], incremental: bool, 
                 stmt.execute(params![tf, tb, id])?;
             }
         }
-        tx.execute("UPDATE roots SET last_scan = ?1 WHERE id = ?2", params![now, root_id])?;
+        if !cancelled {
+            tx.execute("UPDATE roots SET last_scan = ?1 WHERE id = ?2", params![now, root_id])?;
+        }
         tx.commit()?;
     }
     Ok(())
