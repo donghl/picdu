@@ -24,7 +24,10 @@ const SQL_DIR_UPSERT: &str = "INSERT INTO dirs(id, root_id, parent_id, name, pat
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0)
          ON CONFLICT(id) DO UPDATE SET root_id=excluded.root_id, parent_id=excluded.parent_id,
              name=excluded.name, path=excluded.path, mtime=excluded.mtime, gen=excluded.gen,
-             walked=excluded.walked, agg_files=0, agg_bytes=0";
+             walked=excluded.walked";
+// 注意:ON CONFLICT 分支绝不能清零 agg_files/agg_bytes。finalize(扫描末尾)
+// 会统一重算;若在此清零,扫描进行中(TUI 并发读库)、扫描被取消、或用户
+// 中途退出进程时,树与顶栏会长时间显示 0,甚至永久停留为 0。
 
 const SQL_FILE_INS: &str = "INSERT OR REPLACE INTO files(id, root_id, dir_id, name, size, mtime, dev, ino, nlink, kind, symt, gen)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
@@ -659,22 +662,26 @@ fn finalize(conn: &mut Connection, runs: &[(i64, i64, i64)], incremental: bool, 
                 [root_id],
             )?;
         }
-        // 直属文件聚合 + 内存里自底向上滚动,目录数量级远小于文件。
-        tx.execute(
-            "UPDATE dirs SET agg_files = (SELECT COUNT(*) FROM files WHERE dir_id = dirs.id),
-                            agg_bytes = (SELECT IFNULL(SUM(size), 0) FROM files WHERE dir_id = dirs.id)
-             WHERE root_id = ?1",
-            [*root_id],
-        )?;
-        let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
+        // 直属计数走内存,自底向上滚动后**一次性**写最终值:避免
+        // "先清零/写直属再累加"期间树里出现 0 或偏小的中间态,也少一遍全表 UPDATE。
         let mut agg: HashMap<i64, (i64, i64)> = HashMap::new();
         {
-            let mut stmt = tx.prepare("SELECT id, parent_id, agg_files, agg_bytes FROM dirs WHERE root_id = ?1")?;
+            let mut stmt = tx.prepare(
+                "SELECT dir_id, COUNT(*), IFNULL(SUM(size), 0) FROM files WHERE root_id = ?1 GROUP BY dir_id",
+            )?;
+            let mut q = stmt.query([root_id])?;
+            while let Some(r) = q.next()? {
+                agg.insert(r.get(0)?, (r.get(1)?, r.get(2)?));
+            }
+        }
+        let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
+        {
+            let mut stmt = tx.prepare("SELECT id, parent_id FROM dirs WHERE root_id = ?1")?;
             let mut rows = stmt.query([root_id])?;
             while let Some(r) = rows.next()? {
                 let id: i64 = r.get(0)?;
                 let parent: i64 = r.get(1)?;
-                agg.insert(id, (r.get(2)?, r.get(3)?));
+                agg.entry(id).or_insert((0, 0));
                 children.entry(parent).or_default().push(id);
             }
         }

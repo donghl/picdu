@@ -151,6 +151,18 @@ fn draw_top(f: &mut Frame, app: &App, a: Rect) {
             _ => "其他",
         }
     ));
+    // 当前目录本身没有文件、但子树里有扫描结果时明确提示,避免"0 文件"被
+    // 误读成数据丢失。
+    if app.list.total == 0
+        && let Some(n) = app.nodes.get(&app.cur_dir)
+        && n.agg_files > 0
+    {
+        line.push_str(&format!(
+            " · 本目录无文件,子目录含 {} 个文件 {}",
+            n.agg_files,
+            model::fmt_bytes(n.agg_bytes.max(0) as u64)
+        ));
+    }
     if app.mode_search {
         line.push_str(&format!(" · 搜索\"{}\"", app.search_query));
     }

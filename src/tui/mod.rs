@@ -766,8 +766,27 @@ impl App {
             }
             _ => {}
         }
-        // 树栏光标移动只移动光标;切换当前目录仅由显式操作完成
-        // (Enter / l / 鼠标点击),避免"移动光标导致 .. 行消失"的困惑。
+        // 树光标移动 = 实时预览该目录(切换 cur_dir)。光标在 ".." 虚拟行或
+        // 搜索模式时不动;".." 行本身恒在,不会因移动而消失。
+        if matches!(
+            code,
+            KeyCode::Char('j' | 'k' | 'd' | 'u' | 'g' | 'G')
+                | KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+                | KeyCode::Home
+                | KeyCode::End
+        ) && matches!(self.pane, Pane::Tree)
+            && !self.visible.is_empty()
+            && !self.mode_search
+        {
+            let id = self.visible[self.tree_cursor];
+            if id != self.cur_dir && id != PARENT {
+                self.cur_dir = id;
+                self.list_reload(conn);
+            }
+        }
     }
 
     fn on_mouse(&mut self, conn: &Connection, ev: MouseEvent) {
