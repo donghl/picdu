@@ -111,6 +111,7 @@ pub struct App {
     input: Option<String>,
     status: String,
     show_help: bool,
+    list_parent: bool,
 
     pane: Pane,
     scan_st: Option<ScanState>,
@@ -143,6 +144,7 @@ impl App {
             input: None,
             status: String::new(),
             show_help: false,
+            list_parent: false,
             pane: Pane::Tree,
             scan_st: None,
             cancel: None,
@@ -266,10 +268,16 @@ impl App {
             .ok()
             .flatten()
             .unwrap_or(0);
-        if self.cur_dir != 0 && p != 0 {
+        self.list_parent = !self.mode_search && self.cur_dir != 0 && p != 0;
+        if self.list_parent {
             self.visible.insert(0, PARENT);
             self.tree_cursor += 1;
         }
+    }
+
+    /// 列表首行为 ".." 时,游标空间相对数据行多出的偏移。
+    fn parent_off(&self) -> usize {
+        self.list_parent as usize
     }
 
     fn go_parent(&mut self, conn: &Connection) {
@@ -370,7 +378,7 @@ impl App {
             }
         }
         self.list.base = 0;
-        self.list.cursor = 0;
+        self.list.cursor = self.parent_off();
         self.list.top = 0;
         self.list.entries = self.fetch(conn, 0, STEP);
     }
@@ -422,33 +430,37 @@ impl App {
         (col, if self.desc { "DESC" } else { "ASC" })
     }
 
+    /// want 为显示行号(含首行 "..");内部翻译成数据行做窗口管理。
     fn list_ensure(&mut self, conn: &Connection, want: usize) {
-        let total = self.list.total;
-        if total == 0 {
+        let off = self.parent_off();
+        if self.list.total == 0 {
+            self.list.cursor = off.min(want);
+            return;
+        }
+        let data = (want - off.min(want)).min(self.list.total - 1);
+        if want < off {
             self.list.cursor = 0;
             return;
         }
-        let want = want.min(total - 1);
         let end = self.list.base + self.list.entries.len();
-        if want >= self.list.base && want < end {
+        if data >= self.list.base && data < end {
             // 命中已有窗口
-        } else if want >= end && want < end + STEP {
+        } else if data >= end && data < end + STEP {
             let mut more = self.fetch(conn, end, STEP);
             self.list.entries.append(&mut more);
         } else {
-            self.list.base = want.saturating_sub(STEP / 2);
+            self.list.base = data.saturating_sub(STEP / 2);
             self.list.entries = self.fetch(conn, self.list.base, STEP);
         }
-        self.list.cursor = want;
+        self.list.cursor = data + off;
     }
 
     fn move_cursor(&mut self, conn: &Connection, delta: isize) {
-        let total = self.list.total;
-        if total == 0 {
+        let rows = self.list.total + self.parent_off();
+        if rows == 0 {
             return;
         }
-        let cur = self.list.cursor as isize;
-        let want = (cur + delta).clamp(0, total as isize - 1) as usize;
+        let want = (self.list.cursor as isize + delta).clamp(0, rows as isize - 1) as usize;
         self.list_ensure(conn, want);
     }
 
@@ -669,8 +681,8 @@ impl App {
             KeyCode::Char('G') | KeyCode::End => match self.pane {
                 Pane::Tree => self.tree_cursor = self.visible.len().saturating_sub(1),
                 Pane::List => {
-                    let want = self.list.total.saturating_sub(1);
-                    self.list_ensure(conn, want);
+                    let want = self.list.total + self.parent_off();
+                    self.list_ensure(conn, want.saturating_sub(1));
                 }
             },
             KeyCode::Char('l') | KeyCode::Right => match self.pane {
@@ -706,6 +718,8 @@ impl App {
                     && let Some(d) = self.list.entries.get(self.list.cursor).map(|e| e.dir_id)
                 {
                     self.jump_to_dir(conn, d);
+                } else if matches!(self.pane, Pane::List) && self.list_parent && self.list.cursor == 0 {
+                    self.go_parent(conn);
                 } else if matches!(self.pane, Pane::Tree)
                     && let Some(id) = self.cur_tree_id()
                 {
@@ -802,7 +816,7 @@ impl App {
                     let y = ev.row.saturating_sub(self.layout_list.y) as usize;
                     let idx = self.list.top + y;
                     self.pane = Pane::List;
-                    if idx < self.list.total {
+                    if idx < self.list.total + self.parent_off() {
                         self.list_ensure(conn, idx);
                     }
                 }

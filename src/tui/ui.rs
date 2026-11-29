@@ -29,10 +29,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 }
 
 fn draw_help(f: &mut Frame, size: Rect) {
-    // 10 行内容 + 上下边框,14 行终端(h=12)刚好放下。
+    // 10 行内容 + 上下边框,14 行终端(h=12)刚好放下;更矮则截断保留顶部键位。
     let w = 54u16.min(size.width.saturating_sub(2));
     let h = 12u16.min(size.height.saturating_sub(2));
-    if w < 34 || h < 8 {
+    if w < 30 || h < 6 {
         return;
     }
     let area = Rect::new((size.width - w) / 2, (size.height - h) / 2, w, h);
@@ -137,12 +137,20 @@ fn draw_list(f: &mut Frame, app: &mut App, a: Rect) {
     } else if cur >= app.list.top + h {
         app.list.top = cur + 1 - h;
     }
-    let start = app.list.top.min(app.list.total);
+    let rows = app.list.total + app.parent_off();
+    let start = app.list.top.min(rows);
     let mut lines: Vec<Line> = Vec::new();
-    for abs in start..app.list.total.min(start + h) {
+    for abs in start..rows.min(start + h) {
         let sel = abs == cur && matches!(app.pane, Pane::List);
         let style = if sel { sel_style() } else { Style::default() };
-        let Some(local) = abs.checked_sub(app.list.base) else {
+        if app.list_parent && abs == 0 {
+            lines.push(Line::styled(
+                "..  上级目录",
+                if sel { sel_style() } else { Style::default().fg(Color::DarkGray) },
+            ));
+            continue;
+        }
+        let Some(local) = abs.checked_sub(app.parent_off() + app.list.base) else {
             lines.push(Line::styled(" ".repeat(a.width as usize), style));
             continue;
         };
