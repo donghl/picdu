@@ -10,7 +10,7 @@ PATTERNS='[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}'          # IPv4
 PATTERNS="$PATTERNS|synology|duckdns|trellix|no-ip|ddns"             # DDNS/网盘常见域
 PATTERNS="$PATTERNS|/Users/[A-Za-z]"                                  # macOS 家目录
 PATTERNS="$PATTERNS|/volume[0-9]+/(homes|video|photo)/[a-z]"          # NAS 账号路径
-PATTERNS="$PATTERNS|@(gmail|qq|163|126|outlook|icloud|use-hb)\.com"  # 真实邮箱(noreply 除外)
+PATTERNS="$PATTERNS|@(gmail|qq|163|126|outlook|icloud)\.com"  # 常见邮箱域(noreply 除外);私人域名放 .secrets-patterns
 
 if [ -f .secrets-patterns ]; then
   while IFS= read -r p; do
