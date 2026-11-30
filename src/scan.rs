@@ -144,6 +144,7 @@ struct Inner {
 
 /// 扫描若干根目录并写入索引。`conn` 在扫描期间由主线程独占写入。
 pub fn scan(conn: &mut Connection, roots: &[PathBuf], opts: &Opts) -> Result<Report> {
+    let _lock = acquire_scan_lock(conn)?;
     scan_inner(conn, roots, opts, Arc::new(Counters::default()))
 }
 
@@ -154,7 +155,36 @@ pub fn scan_with(
     opts: &Opts,
     counters: Arc<Counters>,
 ) -> Result<Report> {
+    let _lock = acquire_scan_lock(conn)?;
     scan_inner(conn, roots, opts, counters)
+}
+
+/// 同库并发扫描保护:两个实例同时扫会互撞 id 分配、交错 gen,把好索引搅乱。
+/// flock 挂在 <db>.lock 上,进程退出/崩溃自动释放,无残留锁问题。
+pub struct ScanLock(std::fs::File);
+
+pub fn acquire_scan_lock(conn: &Connection) -> Result<ScanLock> {
+    use std::os::unix::io::AsRawFd;
+    unsafe extern "C" {
+        fn flock(fd: i32, op: i32) -> i32;
+    }
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+    let db_file: String = conn.query_row("SELECT file FROM pragma_database_list WHERE name='main'", [], |r| r.get(0))?;
+    let lock_path = std::path::PathBuf::from(format!("{db_file}.lock"));
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("无法创建扫描锁文件: {}", lock_path.display()))?;
+    if unsafe { flock(f.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
+        anyhow::bail!(
+            "另一个 picdu 实例正在使用此索引扫描(同一库同时只允许一个扫描;\
+             查看 TUI 状态栏或先等其完成/取消)"
+        );
+    }
+    Ok(ScanLock(f))
 }
 
 fn scan_inner(

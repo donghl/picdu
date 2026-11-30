@@ -47,6 +47,13 @@ scripts/bench-scan.sh  合成 N 文件树,全量+增量计时
 - **保护路径**:PROTECTED 列表(cli.rs)默认拒扫;`@eaDir` 在 DEFAULT_EXCLUDES。
 - **字节安全**:文件名以 OS 原始字节存取(BLOB / as_bytes / OsStrExt),
   禁止 any non-UTF-8 lossy。
+- **外部库拒写**:init_schema 仅在"meta 表存在"时才允许 DROP 重建;
+  无 meta 且库中有其他对象必须报错返回(防 `--db` 指错毁别人的数据,
+  测试 `foreign_sqlite_database_is_never_touched`)。
+- **单扫描锁**:scan/scan_with 起手 `acquire_scan_lock`(flock `<db>.lock`,
+  LOCK_NB);新扫描入口必须走这两个函数,不得绕锁直调 scan_inner。
+- **破坏性管理命令须确认**:`root rm` 交互 y/N,非 tty 必须 `--yes`;
+  TUI 删除走 pending_del 二段确认。新增此类命令照此模式。
 
 ## 开发命令
 

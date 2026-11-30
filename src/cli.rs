@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -127,6 +128,9 @@ enum RootCmd {
     Rm {
         /// 与 root ls 一致的路径字符串
         path: String,
+        /// 跳过交互确认(脚本用;请先 root ls 看清再加)
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -261,12 +265,33 @@ pub fn run() -> Result<()> {
                     println!("{id}\t{path}\t{} 文件{mark}", files.unwrap_or(0));
                 }
             }
-            RootCmd::Rm { path } => {
+            RootCmd::Rm { path, yes } => {
                 let id = conn
                     .query_row("SELECT id FROM roots WHERE path = ?1", [&path], |r| r.get::<_, i64>(0))
                     .ok();
                 match id {
                     Some(id) => {
+                        // 删整根索引 = 大库重建要花几十分钟,误删代价真实存在:
+                        // 交互终端要求确认;非交互(脚本/管道)必须显式 --yes。
+                        let files: i64 = conn.query_row(
+                            "SELECT count(*) FROM files WHERE root_id = ?1",
+                            [id],
+                            |r| r.get(0),
+                        )?;
+                        if !yes {
+                            use std::io::IsTerminal;
+                            if !std::io::stdin().is_terminal() {
+                                bail!("非交互环境不猜你的意图:确认无误后加 --yes 重跑");
+                            }
+                            eprint!("删除扫描根 {path} 的索引(约 {files} 个文件;磁盘文件不动,重建需重新扫描)? [y/N] ");
+                            std::io::stderr().flush()?;
+                            let mut ans = String::new();
+                            std::io::stdin().read_line(&mut ans)?;
+                            if !matches!(ans.trim(), "y" | "Y" | "yes" | "YES") {
+                                println!("已取消,未做任何改动");
+                                return Ok(());
+                            }
+                        }
                         scan::remove_root(&conn, id)?;
                         println!("已删除扫描根 {path}(仅索引,磁盘文件未动;scan <路径> 可重新收录)");
                     }

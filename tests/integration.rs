@@ -337,3 +337,73 @@ fn cancelled_full_scan_never_loses_old_index() {
     assert!(one_i64(&conn, "SELECT count(*) FROM roots") > 0);
     drop(td);
 }
+
+#[test]
+fn foreign_sqlite_database_is_never_touched() {
+    // --db/$PICDU_DB 指错到别人的 SQLite:picdu 必须拒写,
+    // 绝不能把同名 files/dirs/roots 当旧索引 DROP 掉。
+    let td = tempfile::tempdir().unwrap();
+    let p = td.path().join("notes.db");
+    {
+        let c = rusqlite::Connection::open(&p).unwrap();
+        c.execute_batch(
+            "CREATE TABLE files(id INTEGER PRIMARY KEY, data TEXT);
+             INSERT INTO files(data) VALUES('用户的论文数据');
+             CREATE TABLE roots(id INTEGER PRIMARY KEY);
+             CREATE TABLE meta(id INTEGER);  -- 巧合重名也不算 picdu 库(无 schema_version 键)
+             INSERT INTO meta VALUES(7);",
+        )
+        .unwrap();
+    }
+    let mut conn = picdu::db::open(&p).unwrap();
+    assert!(picdu::db::init_schema(&mut conn).is_err(), "必须拒绝初始化非 picdu 库");
+    drop(conn);
+    let c = rusqlite::Connection::open(&p).unwrap();
+    let v: String = c.query_row("SELECT data FROM files", [], |r| r.get(0)).unwrap();
+    assert_eq!(v, "用户的论文数据");
+    assert_eq!(
+        c.query_row("SELECT count(*) FROM meta", [], |r| r.get::<_, i64>(0)).unwrap(),
+        1
+    );
+}
+
+#[test]
+fn own_stale_schema_version_rebuilds() {
+    // 自家旧版索引(meta 在、版本不符)仍可正常推倒重建,guard 不得误伤。
+    let td = tempfile::tempdir().unwrap();
+    let p = td.path().join("picdu.db");
+    {
+        let c = rusqlite::Connection::open(&p).unwrap();
+        c.execute_batch(
+            "CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
+             INSERT INTO meta VALUES('schema_version','1');
+             CREATE TABLE files(id INTEGER PRIMARY KEY);",
+        )
+        .unwrap();
+    }
+    let mut conn = picdu::db::open(&p).unwrap();
+    picdu::db::init_schema(&mut conn).unwrap();
+    let v: String = conn
+        .query_row("SELECT v FROM meta WHERE k='schema_version'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, picdu::db::SCHEMA_VERSION.to_string());
+}
+
+#[test]
+fn scan_lock_blocks_concurrent_instances() {
+    let (td, root, db) = full_setup("scanlock");
+    let _guard = picdu::scan::acquire_scan_lock(&picdu::db::open(&db).unwrap()).unwrap();
+    let mut conn = picdu::db::open(&db).unwrap();
+    picdu::db::init_schema(&mut conn).unwrap();
+    let opts = opts(false);
+    let e = match picdu::scan::scan(&mut conn, &[root.clone()], &opts) {
+        Ok(_) => panic!("锁被占用时扫描不应成功"),
+        Err(e) => e,
+    };
+    assert!(e.to_string().contains("另一个 picdu 实例"), "报错应说明锁被占用: {e}");
+    drop(_guard);
+    // 锁释放后同一库可正常扫描
+    let r = picdu::scan::scan(&mut conn, &[root], &opts).unwrap();
+    assert!(!r.cancelled);
+    drop(td);
+}

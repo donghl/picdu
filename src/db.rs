@@ -45,6 +45,34 @@ pub fn init_schema(conn: &mut Connection) -> Result<bool> {
     conn.busy_timeout(std::time::Duration::from_secs(30))?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if ver.as_deref() != Some(want.as_str()) {
+        // DROP 只允许针对 picdu 自己的旧索引。"没有 meta" 不等于"picdu 旧库":
+        // --db/$PICDU_DB 指错到别人的 SQLite(notes.db、应用库)时,
+        // 里面的 files/dirs/roots 是用户数据,DROP 即毁数据。
+        // 判据取"meta 表不存在"(picdu 第一版就有 meta;meta 在而版本行缺 =
+        // 自家崩溃中间态,可安全重建):库里有其他对象一律拒写。
+        if ver.is_none() {
+            let has_meta_tx = tx
+                .query_row(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'",
+                    [],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .is_some();
+            let foreign: i64 = tx.query_row(
+                "SELECT count(*) FROM sqlite_master
+                 WHERE type IN ('table','view','trigger','index')
+                   AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+                [],
+                |r| r.get(0),
+            )?;
+            if !has_meta_tx && foreign > 0 {
+                anyhow::bail!(
+                    "目标 SQLite 不是 picdu 索引却含既有表,已拒绝写入(不会动你的数据)。\
+                     请用 --db 或 $PICDU_DB 指定一个新文件,或 `picdu db` 查看默认索引路径"
+                );
+            }
+        }
         tx.execute_batch(
             "DROP TABLE IF EXISTS filesearch;
              DROP TRIGGER IF EXISTS files_ai;
