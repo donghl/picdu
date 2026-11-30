@@ -56,3 +56,6 @@ Thumbs.db
 
 # 私有敏感特征清单(仅本机)
 .secrets-patterns
+
+# 个人工程日志:本地文档,不入库
+/docs/LOG.md

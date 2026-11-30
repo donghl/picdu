@@ -1,7 +1,8 @@
 # AGENTS.md — 开发者与 AI 代理工作指南
 
 改代码前必读。本文件记录项目结构、不变量、开发命令与踩过的坑;
-用户文档在 README.md,架构设计与性能预算在 docs/PLAN.md,事故复盘在 docs/LOG.md。
+用户文档在 README.md,架构设计与性能预算在 docs/PLAN.md。
+工程日志(事故复盘、决策记录)在本地 docs/LOG.md——已被 gitignore,属个人记录,不入库。
 
 ## 项目结构
 
@@ -39,7 +40,7 @@ scripts/bench-scan.sh  合成 N 文件树,全量+增量计时
   改动这段逻辑必须保持 `full_scan_basics`、`nested_roots_never_index_twice` 通过。
 - **版本化写入**:一切扫描写入带 `gen`;只有 `finalize` 成功轮才剪
   `gen < sgen` 旧行。取消轮禁止 DELETE/剪枝。禁止恢复任何形式的"开场清空"
-  (历史上毁过 164 万条索引,见 docs/LOG.md 2026-11-30)。
+  (历史上毁过 164 万条索引,本地日志 2026-11-30 有完整复盘)。
 - **id 复用**:dir 必须复用既有 id(UPSERT `ON CONFLICT(id)`);换 id 会撞
   `UNIQUE(parent_id,name)`。全量与增量都预载 dir_map。
 - **启动零副作用**:`picdu [dir]` 已被根覆盖时不得写库、不得起扫描线程;
@@ -94,7 +95,8 @@ TUI 需交互式 ssh(无 PTY 会报终端初始化失败,属正常)。
 
 - 注释与用户可见文案用中文;提交信息中文,`type: 摘要` 格式
   (`fix(scan):`、`feat(tui):`、`docs:`)。
-- 当天重要工作(尤其事故与决策)追加到 docs/LOG.md,含根因链与验证数据。
+- 当天重要工作(尤其事故与决策)追加到本地工程日志 docs/LOG.md
+  (gitignored,不入库),含根因链与验证数据。
 - schema 变更必须向后兼容或加迁移,老索引直接可用是既有承诺
   (gen/dir_map 系列改动都遵守了这一点)。
 - 依赖保持最小且全 MIT/Apache-2.0;新增依赖需在 PR 说明理由。

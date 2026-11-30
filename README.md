@@ -99,6 +99,6 @@ Linux NAS 用 musl 静态交叉编译 + DSM 部署要点见 [AGENTS.md](AGENTS.m
 ## 参与开发
 
 `cargo test` 全绿是提交门槛;项目结构、代码铁律、不变量、交叉编译、
-约定见 [AGENTS.md](AGENTS.md)。事故与决策记录在 [docs/LOG.md](docs/LOG.md)。
+约定见 [AGENTS.md](AGENTS.md)。
 
 License: MIT
