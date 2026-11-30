@@ -157,7 +157,7 @@ picdu ls ~/Pictures --under --kind image --min-size 5M --after 2024-01-01 -n 20
 
 | 场景 | 机器 | 数据量 | 用时 |
 |---|---|---|---|
-| 全量扫描 | Apple Silicon mac, APFS | home 目录 约 164 万文件 / 154 GiB | 136 s(约 1.2 万文件/秒) |
+| 全量扫描 | Apple Silicon mac, APFS | 个人 home 目录 约 164 万文件 / 154 GiB | 136 s(约 1.2 万文件/秒) |
 | 增量扫描(无变化) | 同上 | 同一根 | 32.5 s |
 | 增量扫描 | 群晖 DSM x86_64 | /volume2 91 万文件 / 6.1 TiB 卷 | 29.4 s |
 | 增量扫描 | 同上 | 2.8 万目录 + 14.5 万文件根 | 9.2 s |
