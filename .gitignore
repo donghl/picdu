@@ -16,6 +16,7 @@ target/
 # ---- 敏感文件防御性兜底(本不应出现在任何提交里) ----
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 *.p12
@@ -55,7 +56,6 @@ Thumbs.db
 *.rej
 
 # 私有敏感特征清单(仅本机)
-.secrets-patterns
 
 # 个人工程日志:本地文档,不入库
 /docs/LOG.md

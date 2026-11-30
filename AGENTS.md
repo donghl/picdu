@@ -99,6 +99,13 @@ TUI 需交互式 ssh(无 PTY 会报终端初始化失败,属正常)。
   (gitignored,不入库),含根因链与验证数据。
 - schema 变更必须向后兼容或加迁移,老索引直接可用是既有承诺
   (gen/dir_map 系列改动都遵守了这一点)。
+- **敏感信息单一事实源 = 本地 `.env`(gitignored,模板 `.env.example` 入库)**:
+  主机名/端口/账号等值只写 `.env`,可入库脚本一律 source 后引用变量,
+  文档与提交内容只写占位符。部署走 `scripts/deploy-nas.sh`,不手敲命令。
+- **推送前强制扫描(血泪教训)**:公开仓库的任何 push 之前必须跑
+  `scripts/pre-push-scan.sh` 并清零——它自动把 `.env` 全部 `PICDU_*`
+  变量值作为禁入模式扫全历史(公开身份用 `PICDU_SCAN_ALLOW` 豁免)。
+  敏感信息一经 push 就当已泄露处理(缓存/爬虫不可回收)。
 - 依赖保持最小且全 MIT/Apache-2.0;新增依赖需在 PR 说明理由。
 - SQLite 交互:WAL + busy_timeout;UI 主线程用短 busy_timeout(100ms)
   遇锁跳过本轮刷新,扫描 writer 用长超时;schema 初始化用 BEGIN IMMEDIATE。
