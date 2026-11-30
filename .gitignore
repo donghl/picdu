@@ -53,3 +53,6 @@ Thumbs.db
 # ---- 补丁 / 合并残留 ----
 *.orig
 *.rej
+
+# 私有敏感特征清单(仅本机)
+.secrets-patterns

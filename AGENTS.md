@@ -100,3 +100,7 @@ TUI 需交互式 ssh(无 PTY 会报终端初始化失败,属正常)。
 - 依赖保持最小且全 MIT/Apache-2.0;新增依赖需在 PR 说明理由。
 - SQLite 交互:WAL + busy_timeout;UI 主线程用短 busy_timeout(100ms)
   遇锁跳过本轮刷新,扫描 writer 用长超时;schema 初始化用 BEGIN IMMEDIATE。
+- **推送前强制扫描(血泪教训)**:公开仓库的任何 push 之前必须跑
+  `scripts/pre-push-scan.sh`,对全部提交重写后的历史检索主机名/IP/端口/
+  账号/邮箱/绝对家目录模式并清零;日志与文档写作时同样先过这份模式表。
+  敏感信息一经 push 就当已泄露处理(缓存/爬虫不可回收)。
