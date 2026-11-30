@@ -254,8 +254,10 @@ fn scan_inner(
             }
         };
 
-        if opts.incremental {
-            // 预载该根的现有目录:目录 intern(稳定 id)与跳过判断的数据源。
+        // 预载该根的现有目录:目录 intern(稳定 id)与跳过判断的数据源。
+        // 全量同样必须预载——id 复用才能让 UPSERT ON CONFLICT(id) 覆盖旧行;
+        // 若全量重新分配 id,会与旧行的 UNIQUE(parent_id, name) 撞约束。
+        {
             let mut stmt = conn.prepare("SELECT id, parent_id, name, mtime FROM dirs WHERE root_id = ?1")?;
             let mut rows = stmt.query([root_id])?;
             let mut map = shared.dir_map.lock().unwrap();
@@ -264,11 +266,10 @@ fn scan_inner(
                 let parent: i64 = r.get(1)?;
                 map.insert((parent, r.get::<_, Vec<u8>>(2)?), DirInfo { id, mtime: r.get(3)? });
             }
-        } else {
-            // 全量:清空该根旧行(FTS 由触发器自动清理),扫描期间不产生重复。
-            conn.execute("DELETE FROM files WHERE root_id = ?1", [root_id])?;
-            conn.execute("DELETE FROM dirs WHERE root_id = ?1", [root_id])?;
         }
+        // 全量不开场清空:与增量同走 gen 版本化写入(INSERT OR REPLACE 覆盖),
+        // 成功完成后才在 finalize 剪掉旧 gen。开场清空 + 用户中途退出 = 索引被毁,
+        // 而"打开看一眼就走"恰恰是最常见操作;取消轮保留旧行,数据无损。
 
         let md = std::fs::symlink_metadata(&canon)
             .with_context(|| format!("无法读取目录元数据: {rpath}"))?;
@@ -286,9 +287,10 @@ fn scan_inner(
         let skip_root_files =
             opts.incremental && !opts.deep && existing.is_some_and(|(_, m)| m == root_mtime);
 
+        // 根行 id 必须复用(增量/全量皆然):换 id 会与旧根行撞 UNIQUE(parent_id,name)。
         let root_dir_id = match existing {
-            Some((did, _)) if opts.incremental => did,
-            _ => shared.id_alloc.fetch_add(1, Ordering::Relaxed),
+            Some((did, _)) => did,
+            None => shared.id_alloc.fetch_add(1, Ordering::Relaxed),
         };
         conn.execute(
             SQL_DIR_UPSERT,
@@ -726,7 +728,8 @@ fn finalize(conn: &mut Connection, runs: &[(i64, i64, i64)], incremental: bool, 
         let tx = conn.transaction()?;
         // 取消轮:数据不完整,禁止剪枝/清除;但聚合必须重算 —— 否则已入库的
         // 文件在树里全是 0B,误导浏览决策(重算是纯读现表,对部分数据安全幂等)。
-        if incremental && !cancelled {
+        if !cancelled {
+            // 全量与增量同规则:扫描成功完成后才剪掉上一代数据;取消轮绝不剪枝。
             tx.execute(
                 "DELETE FROM files WHERE root_id = ?1 AND gen < ?2
                      AND dir_id IN (SELECT id FROM dirs WHERE root_id = ?1 AND walked = 1)",

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -137,20 +137,58 @@ pub fn run() -> Result<()> {
     let fts_ok = db::init_schema(&mut conn)?;
 
     match cli.cmd {
-        // 裸 picdu [目录]:登记根目录 → TUI,后台自动扫描(首次全量,之后增量)。
+        // 裸 picdu [目录]:打开 TUI 并落位到该目录。索引是全局的——已被现有
+        // 扫描根覆盖时立即打开、不扫描;只有从未收录过的目录才先做一次首次扫描。
         None => {
             let root = cli.path.canonicalize()?;
             check_protected(std::slice::from_ref(&root), false)?;
-            let path_str = root.to_string_lossy().to_string();
-            let scanned: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM files WHERE root_id IN (SELECT id FROM roots WHERE path = ?1))",
-                [&path_str],
-                |r| r.get(0),
-            )?;
-            conn.execute("INSERT OR IGNORE INTO roots(path) VALUES (?1)", [&path_str])?;
-            crate::tui::run(&db_path, fts_ok, Some(scanned))?;
+            let covered: bool = {
+                let mut stmt = conn.prepare("SELECT path FROM roots")?;
+                let mut rows = stmt.query([])?;
+                let mut hit = false;
+                while let Some(r) = rows.next()? {
+                    let p: String = r.get(0)?;
+                    if Path::new(&p) == root.as_path() || root.starts_with(p.as_str()) {
+                        hit = true;
+                        break;
+                    }
+                }
+                hit
+            };
+            if !covered {
+                println!("首次扫描 {root:?}(之后打开无需再扫)…");
+                let cancel = Arc::new(AtomicBool::new(false));
+                {
+                    let c = Arc::clone(&cancel);
+                    ctrlc::set_handler(move || {
+                        if !c.swap(true, Ordering::Relaxed) {
+                            eprintln!("收到中断,正在优雅停止(未完成的部分请重新扫描)…");
+                        }
+                    })
+                    .ok();
+                }
+                let opts = scan::Opts {
+                    jobs: 0,
+                    follow_symlinks: false,
+                    include_hidden: false,
+                    excludes: vec![],
+                    fts: fts_ok,
+                    incremental: false,
+                    deep: false,
+                    cancel,
+                    silent: false,
+                };
+                let report = scan::scan(&mut conn, std::slice::from_ref(&root), &opts)?;
+                for n in &report.notes {
+                    println!("  说明:{n}");
+                }
+            }
+            crate::tui::run(&db_path, fts_ok, Some(root))?;
         }
-        Some(Cmd::Tui) => crate::tui::run(&db_path, fts_ok, None)?,
+        Some(Cmd::Tui) => {
+            let land = std::env::current_dir().ok().and_then(|d| d.canonicalize().ok());
+            crate::tui::run(&db_path, fts_ok, land)?;
+        }
         Some(Cmd::Scan { roots, jobs, follow_symlinks, include_hidden, exclude, incremental, deep, no_fts, force }) => {
             check_protected(&roots, force)?;
             let cancel = Arc::new(AtomicBool::new(false));

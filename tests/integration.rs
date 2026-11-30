@@ -320,3 +320,20 @@ fn nested_roots_never_index_twice() {
     assert_eq!(one_i64(&conn, "SELECT count(*) FROM roots"), 1);
     assert_eq!(one_i64(&conn, "SELECT count(*) FROM files"), 2);
 }
+
+#[test]
+fn cancelled_full_scan_never_loses_old_index() {
+    // 事故回归测试:全量扫描曾"开场清空该根",用户打开 TUI 看到空列表、
+    // 中途退出 → 整个索引被毁。现在全量同走 gen 版本化:取消轮数据无损。
+    let (td, root, db) = full_setup("cancelkeep");
+    let mut conn = rescan(&db, &root, false);
+    let n0 = one_i64(&conn, "SELECT count(*) FROM files");
+    assert!(n0 > 0);
+    let mut o = opts(false);
+    o.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    let r = scan::scan(&mut conn, &[root], &o).unwrap();
+    assert!(r.cancelled);
+    assert_eq!(one_i64(&conn, "SELECT count(*) FROM files"), n0);
+    assert!(one_i64(&conn, "SELECT count(*) FROM roots") > 0);
+    drop(td);
+}

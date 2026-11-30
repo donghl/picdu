@@ -9,10 +9,11 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
+use std::os::unix::ffi::OsStrExt;
 
 use crate::model;
 use crate::{db, scan};
@@ -21,7 +22,7 @@ const STEP: usize = 400;
 pub(crate) const PARENT: i64 = -1;
 const KINDS: [&str; 7] = ["media", "image", "video", "audio", "archive", "doc", "other"];
 
-pub fn run(db_path: &Path, fts_ok: bool, auto_scan: Option<bool>) -> Result<()> {
+pub fn run(db_path: &Path, fts_ok: bool, land: Option<PathBuf>) -> Result<()> {
     let mut conn = db::open(db_path)?;
     db::init_schema(&mut conn)?;
     // TUI 主线程只做浏览查询:后台扫描 writer 提交大批量时宁可立刻返回 BUSY
@@ -29,10 +30,12 @@ pub fn run(db_path: &Path, fts_ok: bool, auto_scan: Option<bool>) -> Result<()> 
     // 用长超时等写锁,这里必须在其之后收紧。
     conn.busy_timeout(std::time::Duration::from_millis(100))?;
     let mut app = App::new(&conn, db_path, fts_ok);
-    // 裸 picdu 启动:首帧即带后台扫描(Some(incremental):true=增量,false=全量)。
-    if let Some(incremental) = auto_scan {
-        let rp = app.root_paths.clone();
-        app.start_scan(incremental, &rp);
+    // 打开 picdu 的目录 = 直接浏览该目录。启动绝不自动扫描:索引是全局持久的,
+    // 刷新由用户显式触发(r 增量 / a 全量),"打开看一眼"不得有任何副作用。
+    if let Some(p) = &land {
+        if app.land_at(&conn, p).is_ok() {
+            app.status = format!("已从索引打开 {}", p.display());
+        }
     }
     let mut term = ratatui::init();
     let res = app.event_loop(&mut conn, &mut term);
@@ -260,6 +263,39 @@ impl App {
             }
         }
         self.refresh_parent_row(conn);
+        Ok(())
+    }
+
+    /// 启动落位:在当前目录所属根的子树里找到它的索引行,把树展开到这里、
+    /// 高亮并让文件列表显示它。不在索引里(未扫描过)→ 保持树顶,返回 Err。
+    fn land_at(&mut self, conn: &Connection, path: &Path) -> Result<()> {
+        let dir_id: i64 = conn
+            .query_row(
+                "SELECT d.id FROM dirs d JOIN roots r ON r.id = d.root_id WHERE d.path = ?1",
+                [path.as_os_str().as_bytes()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow::anyhow!("目录不在索引中"))?;
+        // 沿父链取到根行(parent_id=0),再从根逐级展开。
+        let mut chain = vec![dir_id];
+        loop {
+            let cur = *chain.last().unwrap();
+            let parent: i64 = conn.query_row("SELECT parent_id FROM dirs WHERE id = ?1", [cur], |r| r.get(0))?;
+            if parent == 0 {
+                break;
+            }
+            chain.push(parent);
+        }
+        for &id in chain.iter().rev() {
+            self.expand(conn, id)?;
+        }
+        if let Some(pos) = self.visible.iter().position(|&x| x == dir_id) {
+            self.tree_cursor = pos;
+            self.cur_dir = dir_id;
+            self.list_reload(conn);
+            self.refresh_parent_row(conn);
+        }
         Ok(())
     }
 
