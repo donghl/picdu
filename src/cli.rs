@@ -14,7 +14,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     db: Option<PathBuf>,
 
-    /// 浏览目录:登记并扫描(已登记则增量),然后打开 TUI。不带子命令时生效,默认当前目录
+    /// 浏览目录:已被扫描根覆盖则直接打开 TUI(不扫描),否则先首次扫描;默认当前目录
     #[arg(default_value = ".")]
     path: PathBuf,
 
